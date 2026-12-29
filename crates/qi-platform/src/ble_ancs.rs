@@ -22,7 +22,7 @@ use windows::core::GUID;
 use windows::Devices::Bluetooth::BluetoothLEDevice;
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristic, GattClientCharacteristicConfigurationDescriptorValue, GattDeviceService,
-    GattValueChangedEventArgs, GattWriteOption,
+    GattSharingMode, GattValueChangedEventArgs, GattWriteOption,
 };
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Foundation::TypedEventHandler;
@@ -350,6 +350,11 @@ fn try_run_ancs_session(cmd_tx: &Sender<IslandCommand>, stop: &Arc<AtomicBool>) 
         let Some(service) = open_ancs_service(&id, &id_str) else {
             continue;
         };
+        let access = service.RequestAccessAsync().and_then(|op| op.get());
+        let open_st = service
+            .OpenAsync(GattSharingMode::SharedReadAndWrite)
+            .and_then(|op| op.get());
+        log_ancs(&format!("ANCS access={access:?} open={open_st:?}"));
         let (Some(notif_src), Some(ctrl_pt), Some(data_src)) = (
             find_char(&service, ANCS_NOTIF_SOURCE_UUID),
             find_char(&service, ANCS_CONTROL_POINT_UUID),
@@ -424,6 +429,7 @@ fn try_run_ancs_session(cmd_tx: &Sender<IslandCommand>, stop: &Arc<AtomicBool>) 
         let ns_cats = pending_cats;
         let ns_ctrl = ctrl_pt;
         let ns_ctrl_loop = ns_ctrl.clone();
+        let subscribed_at = std::time::Instant::now();
         let ns_handler = TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
             move |_, args_opt| {
                 let Some(args) = args_opt.as_ref() else {
@@ -439,6 +445,10 @@ fn try_run_ancs_session(cmd_tx: &Sender<IslandCommand>, stop: &Arc<AtomicBool>) 
                     "EVENT id={:?} flags=0x{:02x} cat={} uid={}",
                     ev.event_id, ev.event_flags, ev.category_id, ev.uid
                 ));
+                // Skip initial burst of old notifications iOS replays right after subscribe (keep incoming calls!).
+                if ev.category_id != 1 && subscribed_at.elapsed() < Duration::from_secs(3) {
+                    return Ok(());
+                }
                 if is_new_incoming_event(&ev) {
                     ns_cats.lock().unwrap().insert(ev.uid, ev.category_id);
                     if ev.category_id == 1 {
