@@ -292,7 +292,19 @@ fn main() {
                                 sound::play(Sfx::Peek);
                             }
                             (_, IslandMode::ExpandedDeck) => sound::play(Sfx::Open),
-                            (IslandMode::ExpandedDeck, IslandMode::Dormant) => sound::play(Sfx::Close),
+                            (IslandMode::ExpandedDeck, IslandMode::Dormant) => {
+                                sound::play(Sfx::Close);
+                                if snap.cam_on {
+                                    qi_platform::camera::stop_camera();
+                                    app.coordinator.handle(IslandCommand::SetCamOn(false));
+                                }
+                            }
+                            (_, IslandMode::Hidden) => {
+                                if snap.cam_on {
+                                    qi_platform::camera::stop_camera();
+                                    app.coordinator.handle(IslandCommand::SetCamOn(false));
+                                }
+                            }
                             _ => {}
                         }
                         app.last_mode = snap.mode;
@@ -324,7 +336,7 @@ fn main() {
                             } else {
                                 app.renderer.advance_sprite(&snap, dt)
                             };
-                            active |= ticking;
+                            active |= ticking || snap.cam_on;
 
                             let periodic_clock =
                                 !dormant && last_idle_paint.elapsed() >= Duration::from_millis(500);
@@ -813,6 +825,31 @@ unsafe extern "system" fn island_wnd_proc(
                             }
                             HitAction::PomodoroReset => {
                                 app.coordinator.handle(IslandCommand::PomodoroReset);
+                            }
+                            HitAction::ToggleCamWidget => {
+                                sound::play(Sfx::Click);
+                                let next = !app.coordinator.snapshot().cam_on;
+                                app.coordinator.handle(IslandCommand::SetCamOn(next));
+                                if next {
+                                    let tx = app.cmd_tx.clone();
+                                    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                    qi_platform::camera::start_camera(tx, stop);
+                                } else {
+                                    qi_platform::camera::stop_camera();
+                                }
+                                app.dirty = true;
+                            }
+                            HitAction::CallAnswer => {
+                                sound::play(Sfx::Click);
+                                let _ = qi_platform::ble_ancs::answer_active_call();
+                                app.coordinator.handle(IslandCommand::HideToDormant);
+                                app.dirty = true;
+                            }
+                            HitAction::CallDecline => {
+                                sound::play(Sfx::Close);
+                                let _ = qi_platform::ble_ancs::decline_active_call();
+                                app.coordinator.handle(IslandCommand::HideToDormant);
+                                app.dirty = true;
                             }
                             HitAction::CollapseToDormant => {
                                 app.coordinator.handle(IslandCommand::HideToDormant);

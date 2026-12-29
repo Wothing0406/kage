@@ -37,6 +37,7 @@ pub enum SettingsEvent {
 enum SettingsTab {
     General,
     Modules,
+    Devices,
     Appearance,
 }
 
@@ -52,10 +53,19 @@ enum UiControlAction {
     Scale(f32),
     Preset(SpringPreset),
     HydrationInterval(i32),
+    HydrationGoal(i32),
     PomodoroMins(i32),
+    BgOpacity(f32),
+    ToastSecs(f32),
     ToggleModule(usize),
+    ToggleWinToasts,
+    OpenConfigFile,
+    OpenBluetoothSettings,
+    RescanDevices,
+    OpenKageDropPage,
     Theme(AccentTheme),
     Toggle24h,
+    ToggleCrispPixel,
     PreviewBounce,
     TestNotify,
     TestGamepad,
@@ -86,8 +96,8 @@ thread_local! {
     static SETTINGS_WIN: RefCell<Option<SettingsState>> = const { RefCell::new(None) };
 }
 
-const WIN_W: i32 = 540;
-const WIN_H: i32 = 510;
+const WIN_W: i32 = 680;
+const WIN_H: i32 = 680;
 
 pub fn open_or_focus_settings(cfg: AppConfig, on_event: impl FnMut(SettingsEvent) + 'static) {
     SETTINGS_WIN.with(|cell| {
@@ -221,32 +231,33 @@ impl SettingsState {
             &mut pix.as_mut(),
             &self.fonts.ui_bold,
             "Kage · Cài đặt",
-            17.0,
-            20.0,
-            26.0,
-            w - 40.0,
+            22.0,
+            24.0,
+            30.0,
+            w - 48.0,
             TextAlign::Left,
             ON_SURFACE,
             1.0,
         );
 
-        // 3 Vietnamese Tabs (Chung · Mô-đun · Giao diện & Pet)
+        // 4 Vietnamese Tabs (Chung · Mô-đun · Thiết bị · Giao diện)
         let tabs = [
             (SettingsTab::General, "Chung"),
             (SettingsTab::Modules, "Mô-đun"),
-            (SettingsTab::Appearance, "Giao diện & Pet"),
+            (SettingsTab::Devices, "Thiết bị"),
+            (SettingsTab::Appearance, "Giao diện"),
         ];
-        let tw = (w - 56.0) / 3.0;
+        let tw = (w - 74.0) / 4.0;
         for (i, (t, lbl)) in tabs.iter().enumerate() {
-            let x = 20.0 + i as f32 * (tw + 8.0);
+            let x = 22.0 + i as f32 * (tw + 10.0);
             let active = self.tab == *t;
             self.btn(
                 &mut pix,
                 lbl,
                 x,
-                48.0,
+                56.0,
                 tw,
-                30.0,
+                38.0,
                 if active { [0, 68, 148] } else { SURFACE },
                 if active { GOOGLE_BLUE } else { OUTLINE_VARIANT },
                 if active { PRIMARY_M3 } else { ON_SURFACE_VAR },
@@ -254,42 +265,48 @@ impl SettingsState {
             );
         }
 
-        let mut y = 92.0;
+        let mut y = 108.0;
         match self.tab {
             SettingsTab::General => {
                 self.toggle_row(&mut pix, "Khởi động cùng Windows", self.cfg.start_with_windows, y, w, UiControlAction::ToggleAutostart);
-                y += 38.0;
+                y += 42.0;
                 self.toggle_row(&mut pix, "Tự ẩn khi vào game / xem phim toàn màn hình", self.cfg.hide_in_fullscreen, y, w, UiControlAction::ToggleFullscreenHide);
-                y += 38.0;
+                y += 42.0;
                 let lbl_mode = match self.cfg.resting_label {
                     RestingLabel::ClockOnly => "Chỉ giờ",
                     RestingLabel::PcNameOnly => "Chỉ tên PC",
                     RestingLabel::PcNameAndClock => "Tên PC · Giờ",
                 };
                 self.action_row(&mut pix, "Hiển thị trên viên thuốc nghỉ", lbl_mode, y, w, UiControlAction::CycleRestingLabel);
-                y += 38.0;
+                y += 42.0;
                 self.stepper_row(&mut pix, "Vị trí ngang X", &format!("{} px", self.cfg.offset_x), y, w, UiControlAction::OffsetX(-10), UiControlAction::OffsetX(10));
-                y += 38.0;
+                y += 42.0;
                 self.stepper_row(&mut pix, "Khoảng cách đỉnh Y", &format!("{} px", self.cfg.offset_y), y, w, UiControlAction::OffsetY(-2), UiControlAction::OffsetY(2));
-                y += 38.0;
+                y += 42.0;
                 self.stepper_row(&mut pix, "Tỉ lệ phóng to", &format!("{:.2}x", self.cfg.ui_scale), y, w, UiControlAction::Scale(-0.05), UiControlAction::Scale(0.05));
-                y += 38.0;
+                y += 42.0;
                 self.stepper_row(&mut pix, "Nhắc uống nước mỗi", &format!("{} phút", self.cfg.hydration_interval_mins), y, w, UiControlAction::HydrationInterval(-5), UiControlAction::HydrationInterval(5));
-                y += 38.0;
+                y += 42.0;
+                self.stepper_row(&mut pix, "Mục tiêu uống nước / ngày", &format!("{} ly", self.cfg.hydration_daily_goal), y, w, UiControlAction::HydrationGoal(-1), UiControlAction::HydrationGoal(1));
+                y += 42.0;
                 self.stepper_row(&mut pix, "Thời lượng Pomodoro", &format!("{} phút", self.cfg.pomodoro_focus_mins), y, w, UiControlAction::PomodoroMins(-5), UiControlAction::PomodoroMins(5));
                 y += 42.0;
+                self.stepper_row(&mut pix, "Thời lượng hiện thông báo", &format!("{:.1}s", self.cfg.toast_duration_secs), y, w, UiControlAction::ToastSecs(-0.5), UiControlAction::ToastSecs(0.5));
+                y += 42.0;
+                self.stepper_row(&mut pix, "Độ mờ nền", &format!("{}%", (self.cfg.background_opacity * 100.0).round() as u32), y, w, UiControlAction::BgOpacity(-0.05), UiControlAction::BgOpacity(0.05));
+                y += 46.0;
 
-                let pw = (w - 56.0) / 3.0;
+                let pw = (w - 64.0) / 3.0;
                 for (i, p) in SpringPreset::all().iter().enumerate() {
                     let active = self.cfg.spring_preset == *p;
-                    let px = 20.0 + i as f32 * (pw + 8.0);
+                    let px = 22.0 + i as f32 * (pw + 10.0);
                     self.btn(
                         &mut pix,
                         p.label(),
                         px,
                         y,
                         pw,
-                        28.0,
+                        36.0,
                         if active { [0, 68, 148] } else { SURFACE },
                         if active { GOOGLE_BLUE } else { OUTLINE_VARIANT },
                         if active { PRIMARY_M3 } else { ON_SURFACE_VAR },
@@ -311,8 +328,101 @@ impl SettingsState {
                 ];
                 for (idx, (lbl, on)) in items.iter().enumerate() {
                     self.toggle_row(&mut pix, lbl, *on, y, w, UiControlAction::ToggleModule(idx));
-                    y += 40.0;
+                    y += 46.0;
                 }
+                let win_off = qi_platform::notifications::is_win_toasts_disabled();
+                self.toggle_row(&mut pix, "Chặn banner thông báo Windows gốc", win_off, y, w, UiControlAction::ToggleWinToasts);
+                y += 50.0;
+                self.btn(
+                    &mut pix,
+                    "Mở config.json (cấu hình SSH Server...)",
+                    22.0,
+                    y,
+                    w - 44.0,
+                    38.0,
+                    SURFACE_HIGH,
+                    GOOGLE_BLUE,
+                    PRIMARY_M3,
+                    UiControlAction::OpenConfigFile,
+                );
+            }
+            SettingsTab::Devices => {
+                let ancs_on = qi_platform::ble_ancs::is_ancs_connected();
+                let lan_url = format!(
+                    "http://{}:{}",
+                    qi_platform::kagedrop::local_lan_ip(),
+                    qi_platform::kagedrop::KAGEDROP_PORT
+                );
+                self.action_row(
+                    &mut pix,
+                    "iPhone Bluetooth LE (ANCS)",
+                    if ancs_on { "Đang kết nối" } else { "Chờ iPhone" },
+                    y,
+                    w,
+                    UiControlAction::OpenBluetoothSettings,
+                );
+                y += 46.0;
+                fill_rr(&mut pix, 22.0, y, w - 44.0, 54.0, 9.0, rgba(SURFACE[0], SURFACE[1], SURFACE[2], 255));
+                draw_text(
+                    &mut pix.as_mut(),
+                    &self.fonts.ui_regular,
+                    "Bật trên iPhone: Cài đặt → Bluetooth → (i) cạnh tên PC → bật Chia sẻ thông báo hệ thống.",
+                    13.0,
+                    36.0,
+                    y + 18.0,
+                    w - 72.0,
+                    TextAlign::Left,
+                    ON_SURFACE_VAR,
+                    1.0,
+                );
+                draw_text(
+                    &mut pix.as_mut(),
+                    &self.fonts.mono,
+                    "Chỉ đẩy thông báo & cuộc gọi MỚI (bỏ qua thông báo cũ khi mới nối).",
+                    12.5,
+                    36.0,
+                    y + 39.0,
+                    w - 72.0,
+                    TextAlign::Left,
+                    PRIMARY_M3,
+                    1.0,
+                );
+                y += 66.0;
+                self.action_row(
+                    &mut pix,
+                    "KageDrop LAN (file & /notify)",
+                    &lan_url,
+                    y,
+                    w,
+                    UiControlAction::OpenKageDropPage,
+                );
+                y += 52.0;
+
+                let half = (w - 54.0) * 0.5;
+                self.btn(
+                    &mut pix,
+                    "Mở Bluetooth Windows",
+                    22.0,
+                    y,
+                    half,
+                    40.0,
+                    SURFACE_HIGH,
+                    GOOGLE_BLUE,
+                    PRIMARY_M3,
+                    UiControlAction::OpenBluetoothSettings,
+                );
+                self.btn(
+                    &mut pix,
+                    "Quét lại thiết bị ngay",
+                    32.0 + half,
+                    y,
+                    half,
+                    40.0,
+                    SURFACE_HIGH,
+                    GOOGLE_GREEN,
+                    [129, 201, 149],
+                    UiControlAction::RescanDevices,
+                );
             }
             SettingsTab::Appearance => {
                 self.action_row(
@@ -323,11 +433,13 @@ impl SettingsState {
                     w,
                     UiControlAction::CycleDojoScene,
                 );
-                y += 40.0;
+                y += 46.0;
                 self.toggle_row(&mut pix, "Đồng hồ định dạng 24 giờ", self.cfg.show_24h_clock, y, w, UiControlAction::Toggle24h);
-                y += 44.0;
+                y += 46.0;
+                self.toggle_row(&mut pix, "Vẽ sprite pixel sắc cạnh (Nearest-Neighbor)", self.cfg.chibi_crisp_pixel, y, w, UiControlAction::ToggleCrispPixel);
+                y += 54.0;
 
-                let bw = (w - 56.0) / 3.0;
+                let bw = (w - 64.0) / 3.0;
                 for (i, t) in AccentTheme::all().iter().enumerate() {
                     let row = (i / 3) as f32;
                     let col = (i % 3) as f32;
@@ -335,26 +447,26 @@ impl SettingsState {
                     self.btn(
                         &mut pix,
                         t.label(),
-                        20.0 + col * (bw + 8.0),
-                        y + row * 34.0,
+                        22.0 + col * (bw + 10.0),
+                        y + row * 44.0,
                         bw,
-                        28.0,
+                        36.0,
                         if active { [0, 68, 148] } else { SURFACE },
                         if active { GOOGLE_BLUE } else { OUTLINE_VARIANT },
                         if active { PRIMARY_M3 } else { ON_SURFACE_VAR },
                         UiControlAction::Theme(*t),
                     );
                 }
-                y += 78.0;
+                y += 98.0;
 
-                let half = (w - 48.0) * 0.5;
+                let half = (w - 54.0) * 0.5;
                 self.btn(
                     &mut pix,
                     "Mở thư mục GIF Chibi",
-                    20.0,
+                    22.0,
                     y,
                     half,
-                    30.0,
+                    38.0,
                     SURFACE_HIGH,
                     GOOGLE_BLUE,
                     PRIMARY_M3,
@@ -363,30 +475,30 @@ impl SettingsState {
                 self.btn(
                     &mut pix,
                     "Tải lại bộ GIF",
-                    28.0 + half,
+                    32.0 + half,
                     y,
                     half,
-                    30.0,
+                    38.0,
                     SURFACE_HIGH,
                     GOOGLE_GREEN,
                     [129, 201, 149],
                     UiControlAction::ReloadChibi,
                 );
-                y += 44.0;
+                y += 54.0;
 
                 draw_text(
                     &mut pix.as_mut(),
                     &self.fonts.ui_regular,
                     "Thử nhanh hiệu ứng & thông báo:",
-                    12.0,
-                    20.0,
+                    13.5,
+                    22.0,
                     y + 8.0,
-                    w - 40.0,
+                    w - 44.0,
                     TextAlign::Left,
                     ON_SURFACE_VAR,
                     1.0,
                 );
-                y += 24.0;
+                y += 28.0;
 
                 let tests = [
                     ("Nảy Spring", UiControlAction::PreviewBounce, GOOGLE_BLUE),
@@ -449,7 +561,7 @@ impl SettingsState {
             &mut pix.as_mut(),
             &self.fonts.ui_bold,
             label,
-            11.5,
+            13.5,
             x,
             y + h * 0.5,
             w,
@@ -467,15 +579,15 @@ impl SettingsState {
     }
 
     fn toggle_row(&mut self, pix: &mut Pixmap, label: &str, on: bool, y: f32, w: f32, action: UiControlAction) {
-        fill_rr(pix, 20.0, y, w - 40.0, 32.0, 8.0, rgba(SURFACE[0], SURFACE[1], SURFACE[2], 255));
+        fill_rr(pix, 22.0, y, w - 44.0, 40.0, 9.0, rgba(SURFACE[0], SURFACE[1], SURFACE[2], 255));
         draw_text(
             &mut pix.as_mut(),
             &self.fonts.ui_regular,
             label,
-            12.5,
-            32.0,
-            y + 16.0,
-            w - 114.0,
+            14.5,
+            36.0,
+            y + 20.0,
+            w - 134.0,
             TextAlign::Left,
             ON_SURFACE,
             1.0,
@@ -483,10 +595,10 @@ impl SettingsState {
         self.btn(
             pix,
             if on { "BẬT" } else { "TẮT" },
-            w - 86.0,
-            y + 4.0,
-            58.0,
-            24.0,
+            w - 102.0,
+            y + 5.0,
+            70.0,
+            30.0,
             if on { PRIMARY_M3 } else { SURFACE_HIGH },
             if on { PRIMARY_M3 } else { OUTLINE_VARIANT },
             if on { ON_PRIMARY } else { ON_SURFACE_VAR },
@@ -495,15 +607,15 @@ impl SettingsState {
     }
 
     fn action_row(&mut self, pix: &mut Pixmap, label: &str, val: &str, y: f32, w: f32, action: UiControlAction) {
-        fill_rr(pix, 20.0, y, w - 40.0, 32.0, 8.0, rgba(SURFACE[0], SURFACE[1], SURFACE[2], 255));
+        fill_rr(pix, 22.0, y, w - 44.0, 40.0, 9.0, rgba(SURFACE[0], SURFACE[1], SURFACE[2], 255));
         draw_text(
             &mut pix.as_mut(),
             &self.fonts.ui_regular,
             label,
-            12.5,
-            32.0,
-            y + 16.0,
-            w - 170.0,
+            14.5,
+            36.0,
+            y + 20.0,
+            w - 256.0,
             TextAlign::Left,
             ON_SURFACE,
             1.0,
@@ -511,10 +623,10 @@ impl SettingsState {
         self.btn(
             pix,
             val,
-            w - 146.0,
-            y + 4.0,
-            118.0,
-            24.0,
+            w - 232.0,
+            y + 5.0,
+            200.0,
+            30.0,
             SURFACE_HIGH,
             GOOGLE_BLUE,
             PRIMARY_M3,
@@ -532,33 +644,33 @@ impl SettingsState {
         dec: UiControlAction,
         inc: UiControlAction,
     ) {
-        fill_rr(pix, 20.0, y, w - 40.0, 32.0, 8.0, rgba(SURFACE[0], SURFACE[1], SURFACE[2], 255));
+        fill_rr(pix, 22.0, y, w - 44.0, 40.0, 9.0, rgba(SURFACE[0], SURFACE[1], SURFACE[2], 255));
         draw_text(
             &mut pix.as_mut(),
             &self.fonts.ui_regular,
             label,
-            12.5,
-            32.0,
-            y + 16.0,
-            w - 190.0,
+            14.5,
+            36.0,
+            y + 20.0,
+            w - 220.0,
             TextAlign::Left,
             ON_SURFACE,
             1.0,
         );
-        self.btn(pix, "-", w - 164.0, y + 4.0, 28.0, 24.0, SURFACE_HIGH, OUTLINE_VARIANT, ON_SURFACE, dec);
+        self.btn(pix, "-", w - 190.0, y + 5.0, 34.0, 30.0, SURFACE_HIGH, OUTLINE_VARIANT, ON_SURFACE, dec);
         draw_text(
             &mut pix.as_mut(),
             &self.fonts.mono,
             val,
-            11.5,
-            w - 134.0,
-            y + 16.0,
-            72.0,
+            14.0,
+            w - 152.0,
+            y + 20.0,
+            82.0,
             TextAlign::Center,
             PRIMARY_M3,
             1.0,
         );
-        self.btn(pix, "+", w - 58.0, y + 4.0, 28.0, 24.0, SURFACE_HIGH, OUTLINE_VARIANT, ON_SURFACE, inc);
+        self.btn(pix, "+", w - 66.0, y + 5.0, 34.0, 30.0, SURFACE_HIGH, OUTLINE_VARIANT, ON_SURFACE, inc);
     }
 
     fn handle_click(&mut self, x: f32, y: f32) {
@@ -620,9 +732,53 @@ impl SettingsState {
                     (self.cfg.hydration_interval_mins as i32 + d).clamp(15, 120) as u32;
                 cfg_dirty = true;
             }
+            UiControlAction::HydrationGoal(d) => {
+                self.cfg.hydration_daily_goal =
+                    (self.cfg.hydration_daily_goal as i32 + d).clamp(4, 16) as u32;
+                cfg_dirty = true;
+            }
             UiControlAction::PomodoroMins(d) => {
                 self.cfg.pomodoro_focus_mins =
                     (self.cfg.pomodoro_focus_mins as i32 + d).clamp(15, 60) as u32;
+                cfg_dirty = true;
+            }
+            UiControlAction::BgOpacity(d) => {
+                self.cfg.background_opacity = (self.cfg.background_opacity + d).clamp(0.55, 1.0);
+                cfg_dirty = true;
+            }
+            UiControlAction::ToastSecs(d) => {
+                self.cfg.toast_duration_secs = (self.cfg.toast_duration_secs + d).clamp(2.0, 10.0);
+                cfg_dirty = true;
+            }
+            UiControlAction::ToggleWinToasts => {
+                let next = !qi_platform::notifications::is_win_toasts_disabled();
+                let _ = qi_platform::notifications::set_win_toasts_disabled(next);
+            }
+            UiControlAction::OpenConfigFile => {
+                let path = AppConfig::default_path();
+                if !path.exists() {
+                    let _ = self.cfg.save();
+                }
+                let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
+            }
+            UiControlAction::OpenBluetoothSettings => {
+                let _ = std::process::Command::new("explorer.exe")
+                    .arg("ms-settings:bluetooth")
+                    .spawn();
+            }
+            UiControlAction::RescanDevices => {
+                qi_platform::devices::trigger_device_rescan();
+            }
+            UiControlAction::OpenKageDropPage => {
+                let url = format!(
+                    "http://{}:{}",
+                    qi_platform::kagedrop::local_lan_ip(),
+                    qi_platform::kagedrop::KAGEDROP_PORT
+                );
+                let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+            }
+            UiControlAction::ToggleCrispPixel => {
+                self.cfg.chibi_crisp_pixel = !self.cfg.chibi_crisp_pixel;
                 cfg_dirty = true;
             }
             UiControlAction::ToggleModule(idx) => {

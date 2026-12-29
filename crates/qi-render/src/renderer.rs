@@ -51,6 +51,9 @@ pub enum HitAction {
     HydrationSnooze,
     PomodoroToggle,
     PomodoroReset,
+    ToggleCamWidget,
+    CallAnswer,
+    CallDecline,
     CollapseToDormant,
     ToggleHide,
     OpenSettings,
@@ -210,8 +213,16 @@ impl IslandRenderer {
     }
 
     pub fn advance_sprite(&mut self, snap: &IslandSnapshot, dt: f32) -> bool {
-        let pose = Self::resolve_avatar_pose(snap);
-        self.chibi_atlas.advance(snap.cat.action, pose, dt)
+        let (cat_act, pose) = if snap.page == DeckPage::Tasks && !snap.cam_on {
+            if snap.pomodoro.running {
+                (CatAction::Sit, AvatarPose::Coding)
+            } else {
+                (CatAction::Walk, AvatarPose::Matcha)
+            }
+        } else {
+            (snap.cat.action, Self::resolve_avatar_pose(snap))
+        };
+        self.chibi_atlas.advance(cat_act, pose, dt)
     }
 
     #[inline]
@@ -1362,14 +1373,8 @@ impl IslandRenderer {
         let w = rx - lx;
         self.fill_px(lx - 4.0, rect.top + 2.0, w + 8.0, rect.bottom - rect.top - 4.0, rgba(10, 13, 22, (216.0 * op) as u8));
 
-        // Top controls: Windows native banner toggle + Clear all
-        self.text_ui(true, false, &format!("Thông báo ({})", snap.notification_history.len()), 13.5, lx, rect.top + 14.0, 170.0, TextAlign::Left, theme.text_primary, op);
-        let (win_lbl, win_bg, win_fg) = if snap.win_toasts_suppressed {
-            ("Win đã tắt (Bật lại)", [18, 56, 36], GOOGLE_GREEN)
-        } else {
-            ("Tắt banner Win", [58, 22, 26], [248, 178, 172])
-        };
-        self.draw_pixel_btn(win_lbl, rx - 216.0, rect.top + 4.0, 144.0, 22.0, win_bg, if snap.win_toasts_suppressed { GOOGLE_GREEN } else { GOOGLE_RED }, win_fg, op, HitAction::ToggleWinToasts);
+        // Top controls: clean viewing header + Clear all (Windows banner toggle moved to Settings)
+        self.text_ui(true, false, &format!("Thông báo ({})", snap.notification_history.len()), 13.5, lx, rect.top + 14.0, w - 80.0, TextAlign::Left, theme.text_primary, op);
         self.draw_pixel_btn("Xoá hết", rx - 66.0, rect.top + 4.0, 64.0, 22.0, SURFACE_HIGH, OUTLINE_VARIANT, ON_SURFACE_VAR, op, HitAction::ClearNotifHistory);
 
         if snap.notification_history.is_empty() {
@@ -1612,14 +1617,13 @@ impl IslandRenderer {
 
         let st = &snap.server;
         if st.target.is_empty() {
-            self.fill_px(lx + 4.0, rect.top + 12.0, w - 8.0, 96.0, rgba(16, 20, 32, (224.0 * op) as u8));
-            self.text_ui(true, false, "Kết nối Ubuntu Docker qua Tailscale / SSH", 14.0, lx, rect.top + 38.0, w, TextAlign::Center, theme.text_primary, op);
-            self.text_ui(false, true, "Thêm \"server_ssh_target\": \"user@100.x.y.z\" vào config.json", 10.5, lx, rect.top + 62.0, w, TextAlign::Center, PRIMARY_M3, op);
-            self.draw_pixel_btn("Mở config.json", lx + (w - 148.0) * 0.5, rect.top + 78.0, 148.0, 24.0, [20, 44, 84], GOOGLE_BLUE, PRIMARY_M3, op, HitAction::ServerOpenConfig);
+            self.fill_px(lx + 4.0, rect.top + 16.0, w - 8.0, 88.0, rgba(16, 20, 32, (224.0 * op) as u8));
+            self.text_ui(true, false, "Chưa gắn máy chủ SSH", 14.0, lx, rect.top + 44.0, w, TextAlign::Center, theme.text_primary, op);
+            self.text_ui(false, false, "Thiết lập địa chỉ SSH trong Cài đặt để theo dõi Docker", 11.5, lx, rect.top + 68.0, w, TextAlign::Center, ON_SURFACE_VAR, op);
             return;
         }
 
-        // Top stats strip
+        // Top stats strip (Config moved to Settings; clean view + quick SSH action)
         let dot_col = if st.online { GOOGLE_GREEN } else { GOOGLE_RED };
         self.fill_px(lx, rect.top + 10.0, 8.0, 8.0, rgba(dot_col[0], dot_col[1], dot_col[2], (245.0 * op) as u8));
         let hdr = if st.online {
@@ -1627,9 +1631,8 @@ impl IslandRenderer {
         } else {
             format!("{} · Offline", st.target)
         };
-        self.text_ui(true, true, &hdr, 10.5, lx + 13.0, rect.top + 14.0, w - 166.0, TextAlign::Left, theme.text_primary, op);
-        self.draw_pixel_btn("SSH", rx - 144.0, rect.top + 4.0, 58.0, 21.0, [20, 44, 84], GOOGLE_BLUE, PRIMARY_M3, op, HitAction::ServerOpenSsh);
-        self.draw_pixel_btn("Config", rx - 80.0, rect.top + 4.0, 78.0, 21.0, SURFACE_HIGH, OUTLINE_VARIANT, ON_SURFACE_VAR, op, HitAction::ServerOpenConfig);
+        self.text_ui(true, true, &hdr, 10.5, lx + 13.0, rect.top + 14.0, w - 88.0, TextAlign::Left, theme.text_primary, op);
+        self.draw_pixel_btn("SSH", rx - 62.0, rect.top + 4.0, 60.0, 21.0, [20, 44, 84], GOOGLE_BLUE, PRIMARY_M3, op, HitAction::ServerOpenSsh);
 
         if !st.online {
             let err = st.last_error.as_deref().unwrap_or("Không thể kết nối qua SSH / Tailscale");
@@ -1688,16 +1691,85 @@ impl IslandRenderer {
         self.text_ui(true, true, &format!("{:02}:{:02}", mins, secs), 23.0, rx, ay + 18.0, 118.0, TextAlign::Left, PRIMARY_M3, op);
         self.text_ui(false, false, &format!("{} · {}/{} ly", phase_vi, snap.hydration.cups_today, snap.hydration.daily_goal), 12.5, rx, ay + 44.0, 160.0, TextAlign::Left, ON_SURFACE_VAR, op);
 
-        if cfg.modules.chibi_mascot {
+        // Cute Pixel Mini Widget Cam slot:
+        // - OFF: live animated chibi + walking cat (matched with advance_sprite!)
+        // - ON: real inline mirrored webcam feed right inside this exact 128x68 box!
+        let cw = 128.0;
+        let ch = 68.0;
+        let cx = rect.right - cw - 18.0;
+        let cy = rect.top + 8.0;
+        self.fill_px(cx, cy, cw, ch, rgba(12, 16, 28, (242.0 * op) as u8));
+
+        if snap.cam_on {
+            if let Some((fw, fh, ref rgba_bytes)) = snap.cam_frame_rgba {
+                if let Some(size) = tiny_skia::IntSize::from_wh(fw, fh) {
+                    if let Some(mut cam_pix) = tiny_skia::Pixmap::new(size.width(), size.height()) {
+                        let dst = cam_pix.data_mut();
+                        let n = dst.len().min(rgba_bytes.len());
+                        dst[..n].copy_from_slice(&rgba_bytes[..n]);
+                        let sx = (cw - 4.0) / fw as f32 * self.dpi_scale;
+                        let sy = (ch - 4.0) / fh as f32 * self.dpi_scale;
+                        let tx = (cx + 2.0) * self.dpi_scale;
+                        let ty = (cy + 2.0) * self.dpi_scale;
+                        let paint = tiny_skia::PixmapPaint {
+                            opacity: op,
+                            quality: tiny_skia::FilterQuality::Bilinear,
+                            ..Default::default()
+                        };
+                        self.pixmap.draw_pixmap(
+                            0,
+                            0,
+                            cam_pix.as_ref(),
+                            &paint,
+                            tiny_skia::Transform::from_scale(sx, sy).post_translate(tx, ty),
+                            None,
+                        );
+                    }
+                }
+            } else {
+                self.text_ui(true, false, "Đang mở cam...", 10.5, cx, cy + ch * 0.5, cw, TextAlign::Center, PRIMARY_M3, op);
+            }
+        } else if cfg.modules.chibi_mascot {
+            // Animated coding chibi + walking Mèo Mướp inside the pixel cam frame
             self.draw_pixel_avatar(
                 if snap.pomodoro.running { AvatarPose::Coding } else { AvatarPose::Matcha },
-                rect.right - 56.0,
-                ay + 74.0,
-                0.86,
+                cx + 38.0,
+                cy + 60.0,
+                0.56,
                 op,
-                Some(HitAction::PomodoroToggle),
+                None,
+            );
+            let cat_x = cx + 62.0 + (snap.cat.x_norm * 46.0);
+            self.draw_pixel_cat(
+                if snap.pomodoro.running { CatAction::Sit } else { CatAction::Walk },
+                cat_x,
+                cy + 60.0,
+                0.85,
+                snap.cat.facing_right,
+                op,
+                false,
             );
         }
+
+        let brd_col = if snap.cam_on { GOOGLE_RED } else { GOOGLE_BLUE };
+        let brd = rgba(brd_col[0], brd_col[1], brd_col[2], (230.0 * op) as u8);
+        self.fill_px(cx, cy, cw, 2.0, brd);
+        self.fill_px(cx, cy + ch - 2.0, cw, 2.0, brd);
+        self.fill_px(cx, cy, 2.0, ch, brd);
+        self.fill_px(cx + cw - 2.0, cy, 2.0, ch, brd);
+
+        // Status dot + CAM toggle pill badge
+        let dot_col = if snap.cam_on { GOOGLE_RED } else { GOOGLE_GREEN };
+        self.fill_px(cx + 6.0, cy + 7.0, 6.0, 6.0, rgba(dot_col[0], dot_col[1], dot_col[2], (245.0 * op) as u8));
+        self.text_ui(true, true, if snap.cam_on { "LIVE" } else { "CAM" }, 9.0, cx + 15.0, cy + 10.0, 36.0, TextAlign::Left, ON_SURFACE, op);
+        self.text_ui(true, true, if snap.cam_on { "TẮT" } else { "BẬT" }, 9.0, cx + cw - 30.0, cy + 10.0, 24.0, TextAlign::Right, if snap.cam_on { GOOGLE_RED } else { PRIMARY_M3 }, op);
+        self.hit_rects.push(HitRect {
+            left: cx,
+            top: cy,
+            right: cx + cw,
+            bottom: cy + ch,
+            action: HitAction::ToggleCamWidget,
+        });
 
         // Balanced live system telemetry strip eliminating empty middle-bottom void!
         let ty = rect.top + 82.0;
@@ -1761,10 +1833,18 @@ impl IslandRenderer {
             self.draw_pixel_cat(CatAction::Happy, rect.left + 40.0, cy + 22.0, 0.84, true, op, false);
         }
         if let Some(ToastPayload::Notification(n)) = &snap.toast {
+            let is_call = n.badge_tag == "CALL";
             let tx = rect.left + 76.0;
-            self.text_ui(true, false, &format!("[{}] {}", n.badge_tag, n.title), 15.0, tx, rect.top + 28.0, rect.right - 104.0 - tx, TextAlign::Left, theme.text_primary, op);
-            self.text_ui(false, false, &n.body, 13.0, tx, rect.top + 54.0, rect.right - 104.0 - tx, TextAlign::Left, ON_SURFACE_VAR, op);
-            self.draw_pixel_btn("Xem ngay", rect.right - 96.0, cy - 14.0, 82.0, 28.0, PRIMARY_M3, PRIMARY_M3, ON_PRIMARY, op, HitAction::OpenToastSource);
+            let right_reserve = if is_call { 164.0 } else { 104.0 };
+            self.text_ui(true, false, &format!("[{}] {}", n.badge_tag, n.title), 15.0, tx, rect.top + 28.0, rect.right - right_reserve - tx, TextAlign::Left, if is_call { GOOGLE_GREEN } else { theme.text_primary }, op);
+            self.text_ui(false, false, &n.body, 13.0, tx, rect.top + 54.0, rect.right - right_reserve - tx, TextAlign::Left, ON_SURFACE_VAR, op);
+            if is_call {
+                // iPhone Dynamic Island inline Answer / Decline buttons over BLE ANCS!
+                self.draw_pixel_btn("Từ chối", rect.right - 156.0, cy - 14.0, 72.0, 28.0, [74, 20, 24], GOOGLE_RED, [255, 198, 194], op, HitAction::CallDecline);
+                self.draw_pixel_btn("Nghe", rect.right - 78.0, cy - 14.0, 64.0, 28.0, [18, 66, 38], GOOGLE_GREEN, [215, 255, 228], op, HitAction::CallAnswer);
+            } else {
+                self.draw_pixel_btn("Xem ngay", rect.right - 96.0, cy - 14.0, 82.0, 28.0, PRIMARY_M3, PRIMARY_M3, ON_PRIMARY, op, HitAction::OpenToastSource);
+            }
         }
         self.draw_pixel_bar(rect.left + 16.0, rect.bottom - 9.0, rect.right - rect.left - 32.0, 5.0, snap.toast_progress, GOOGLE_BLUE, op);
     }

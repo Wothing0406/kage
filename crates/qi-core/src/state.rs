@@ -576,6 +576,8 @@ pub struct IslandSnapshot {
     pub weather: Option<WeatherInfo>,
     pub video_session: Option<VideoSession>,
     pub video_frame_png: Option<Vec<u8>>,
+    pub cam_on: bool,
+    pub cam_frame_rgba: Option<(u32, u32, Vec<u8>)>,
     pub video_mode: bool,
     pub notification_history: Vec<NotificationHistoryEntry>,
     pub win_toasts_suppressed: bool,

@@ -33,6 +33,8 @@ pub enum IslandCommand {
     UpdateWeather(WeatherInfo),
     UpdateVideoSession(Option<VideoSession>),
     UpdateVideoFrame(Vec<u8>),
+    SetCamOn(bool),
+    UpdateCamFrame(Option<(u32, u32, Vec<u8>)>),
     SetVideoMode(bool),
     SetFullscreenOccluded(bool),
     UpdateMedia(Option<MediaInfo>),
@@ -153,6 +155,8 @@ pub struct IslandCoordinator {
     weather: Option<WeatherInfo>,
     video_session: Option<VideoSession>,
     video_frame_png: Option<Vec<u8>>,
+    cam_on: bool,
+    cam_frame_rgba: Option<(u32, u32, Vec<u8>)>,
     video_mode: bool,
     notification_history: Vec<NotificationHistoryEntry>,
     win_toasts_suppressed: bool,
@@ -245,6 +249,8 @@ impl IslandCoordinator {
             weather: None,
             video_session: None,
             video_frame_png: None,
+            cam_on: false,
+            cam_frame_rgba: None,
             video_mode: false,
             notification_history: load_notification_history(),
             win_toasts_suppressed: false,
@@ -594,6 +600,17 @@ impl IslandCoordinator {
             }
             IslandCommand::UpdateVideoFrame(png_bytes) => {
                 self.video_frame_png = Some(png_bytes);
+            }
+            IslandCommand::SetCamOn(on) => {
+                self.cam_on = on;
+                if !on {
+                    self.cam_frame_rgba = None;
+                }
+            }
+            IslandCommand::UpdateCamFrame(frame) => {
+                if self.cam_on {
+                    self.cam_frame_rgba = frame;
+                }
             }
             IslandCommand::SetVideoMode(on) => {
                 self.video_mode = on;
@@ -1267,6 +1284,8 @@ impl IslandCoordinator {
             weather: self.weather.clone(),
             video_session: self.video_session.clone(),
             video_frame_png: self.video_frame_png.clone(),
+            cam_on: self.cam_on,
+            cam_frame_rgba: self.cam_frame_rgba.clone(),
             video_mode: self.video_mode,
             notification_history: self.notification_history.clone(),
             win_toasts_suppressed: self.win_toasts_suppressed,

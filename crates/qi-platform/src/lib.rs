@@ -1,7 +1,9 @@
 pub mod antigravity;
 pub mod audio_device;
 pub mod autostart;
+pub mod ble_ancs;
 pub mod bridge;
+pub mod camera;
 pub mod devices;
 pub mod gamepad;
 pub mod iphone;
@@ -49,6 +51,7 @@ impl PlatformMonitors {
         devices::spawn_device_scanner(cmd_tx.clone(), stop.clone());
         kagedrop::spawn_kagedrop_server(cmd_tx.clone(), stop.clone());
         server::spawn_server_monitor(cmd_tx.clone(), stop.clone());
+        ble_ancs::spawn_ble_ancs_monitor(cmd_tx.clone(), stop.clone());
         notifications::spawn_notification_monitor(cmd_tx, stop.clone());
 
         Self { stop, media_tx }
