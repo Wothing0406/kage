@@ -60,6 +60,7 @@ enum UiControlAction {
     ToggleModule(usize),
     ToggleWinToasts,
     OpenConfigFile,
+    CycleTaskbarStyle,
     OpenBluetoothSettings,
     RescanDevices,
     OpenKageDropPage,
@@ -330,6 +331,15 @@ impl SettingsState {
                     self.toggle_row(&mut pix, lbl, *on, y, w, UiControlAction::ToggleModule(idx));
                     y += 46.0;
                 }
+                self.action_row(
+                    &mut pix,
+                    "Thanh Taskbar (thay TranslucentTB)",
+                    self.cfg.taskbar_style.label(),
+                    y,
+                    w,
+                    UiControlAction::CycleTaskbarStyle,
+                );
+                y += 46.0;
                 let win_off = qi_platform::notifications::is_win_toasts_disabled();
                 self.toggle_row(&mut pix, "Chặn banner thông báo Windows gốc", win_off, y, w, UiControlAction::ToggleWinToasts);
                 y += 50.0;
@@ -754,6 +764,10 @@ impl SettingsState {
                 let next = !qi_platform::notifications::is_win_toasts_disabled();
                 let _ = qi_platform::notifications::set_win_toasts_disabled(next);
             }
+            UiControlAction::CycleTaskbarStyle => {
+                self.cfg.taskbar_style = self.cfg.taskbar_style.next();
+                cfg_dirty = true;
+            }
             UiControlAction::OpenConfigFile => {
                 let path = AppConfig::default_path();
                 if !path.exists() {
@@ -792,6 +806,7 @@ impl SettingsState {
                     5 => m.hydration_reminder = !m.hydration_reminder,
                     6 => m.pomodoro_timer = !m.pomodoro_timer,
                     7 => m.clock_display = !m.clock_display,
+                    8 => m.liquid_dock = !m.liquid_dock,
                     _ => {}
                 }
                 cfg_dirty = true;

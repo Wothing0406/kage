@@ -1267,17 +1267,30 @@ impl IslandRenderer {
             self.text_ui(false, false, &stats_bar, 12.0, tx, ay + 82.0, tw, TextAlign::Left, PRIMARY_M3, op);
         } else {
             let mut ry = ay + 46.0;
-            for q in snap.antigravity.quotas.iter().take(2) {
-                let is_gemini = q.name.contains("Gemini");
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as f32)
+                .unwrap_or(0.0);
+            let t = now_ms * 0.004;
+            for (idx, q) in snap.antigravity.quotas.iter().take(2).enumerate() {
+                let lower_name = q.name.to_lowercase();
+                let is_gemini = lower_name.contains("gemini");
+                let is_claude = lower_name.contains("claude");
                 let (accent, filled_col) = if is_gemini {
                     (GOOGLE_BLUE, if q.weekly_pct == 0 { GOOGLE_RED } else { GOOGLE_BLUE })
+                } else if is_claude {
+                    ([217, 119, 87], if q.weekly_pct == 0 { GOOGLE_RED } else { [217, 119, 87] })
                 } else {
                     (GOOGLE_YELLOW, if q.weekly_pct == 0 { GOOGLE_RED } else { GOOGLE_YELLOW })
                 };
+                let bob = ((t + idx as f32 * 1.9).sin() * 1.8).round();
+                let blink = ((now_ms as u64 / 180 + idx as u64 * 11) % 19) == 0;
                 if is_gemini {
-                    self.draw_spirit_fox(tx, ry + 1.0, op);
+                    self.draw_spirit_fox(tx, ry + 1.0 + bob, t, blink, op);
+                } else if is_claude {
+                    self.draw_spirit_claude(tx, ry + 1.0 + bob, t, blink, op);
                 } else {
-                    self.draw_spirit_owl(tx, ry + 1.0, op);
+                    self.draw_spirit_owl(tx, ry + 1.0 + bob, t, blink, op);
                 }
 
                 // Line 1: Model name + Weekly % + Reset
@@ -1330,9 +1343,10 @@ impl IslandRenderer {
         }
     }
 
-    /// Gemini spirit: Blue Fire Fox (cáo lửa xanh).
-    fn draw_spirit_fox(&mut self, x: f32, y: f32, op: f32) {
+    /// Gemini spirit: Animated Blue Fire Fox (cáo lửa xanh, đuôi lửa bập bùng & chớp mắt).
+    fn draw_spirit_fox(&mut self, x: f32, y: f32, t: f32, blink: bool, op: f32) {
         let a = (248.0 * op) as u8;
+        let flicker = (t * 2.4).sin();
         // Pointed fox ears
         self.fill_px(x + 2.0, y, 4.0, 5.0, rgba(66, 133, 244, a));
         self.fill_px(x + 12.0, y, 4.0, 5.0, rgba(66, 133, 244, a));
@@ -1340,27 +1354,68 @@ impl IslandRenderer {
         self.fill_px(x + 2.0, y + 4.0, 14.0, 10.0, rgba(66, 133, 244, a));
         // White snout & cheeks
         self.fill_px(x + 4.0, y + 9.0, 10.0, 5.0, rgba(232, 240, 254, a));
-        // Cyan eyes + dark nose
-        self.fill_px(x + 5.0, y + 7.0, 2.0, 2.0, rgba(16, 20, 32, a));
-        self.fill_px(x + 11.0, y + 7.0, 2.0, 2.0, rgba(16, 20, 32, a));
+        // Blinking eyes + dark nose
+        if blink {
+            self.fill_px(x + 5.0, y + 8.0, 3.0, 1.0, rgba(16, 20, 32, a));
+            self.fill_px(x + 10.0, y + 8.0, 3.0, 1.0, rgba(16, 20, 32, a));
+        } else {
+            self.fill_px(x + 5.0, y + 7.0, 2.0, 2.0, rgba(16, 20, 32, a));
+            self.fill_px(x + 11.0, y + 7.0, 2.0, 2.0, rgba(16, 20, 32, a));
+        }
         self.fill_px(x + 8.0, y + 10.0, 2.0, 2.0, rgba(16, 20, 32, a));
-        // Blue flame tip
-        self.fill_px(x + 16.0, y + 6.0, 3.0, 5.0, rgba(138, 180, 248, a));
+        // Animated flickering blue flame tail
+        let fy = if flicker > 0.0 { y + 4.0 } else { y + 6.0 };
+        self.fill_px(x + 16.0, fy, 3.0, 5.0, rgba(138, 180, 248, a));
+        self.fill_px(x + 17.0, fy - 2.0, 2.0, 2.0, rgba(210, 230, 255, a));
     }
 
-    /// Claude / GPT spirit: Golden Wise Owl (cú hiền triết vàng).
-    fn draw_spirit_owl(&mut self, x: f32, y: f32, op: f32) {
+    /// Claude spirit: Animated Terracotta Sun-Spark (`#D97757`, tia lửa xoay nhịp & chớp mắt).
+    fn draw_spirit_claude(&mut self, x: f32, y: f32, t: f32, blink: bool, op: f32) {
+        let a = (250.0 * op) as u8;
+        let pulse = (t * 1.9).sin();
+        // Sunburst rays (top/bottom/sides)
+        let r_ext = if pulse > 0.0 { 2.0 } else { 1.0 };
+        self.fill_px(x + 8.0, y - r_ext, 3.0, 3.0 + r_ext, rgba(244, 162, 128, a));
+        self.fill_px(x + 8.0, y + 13.0, 3.0, 3.0, rgba(244, 162, 128, a));
+        self.fill_px(x - 1.0, y + 6.0, 3.0, 3.0, rgba(244, 162, 128, a));
+        self.fill_px(x + 17.0, y + 6.0, 3.0, 3.0, rgba(244, 162, 128, a));
+        // Warm terracotta body
+        self.fill_px(x + 2.0, y + 2.0, 15.0, 12.0, rgba(217, 119, 87, a));
+        self.fill_px(x + 4.0, y + 4.0, 11.0, 8.0, rgba(235, 146, 112, a));
+        // Calm blinking eyes
+        if blink {
+            self.fill_px(x + 5.0, y + 8.0, 3.0, 1.0, rgba(28, 22, 20, a));
+            self.fill_px(x + 11.0, y + 8.0, 3.0, 1.0, rgba(28, 22, 20, a));
+        } else {
+            self.fill_px(x + 6.0, y + 7.0, 2.0, 3.0, rgba(28, 22, 20, a));
+            self.fill_px(x + 11.0, y + 7.0, 2.0, 3.0, rgba(28, 22, 20, a));
+        }
+        // Floating tiny spark orb
+        let oy = if pulse > 0.2 { y + 1.0 } else { y + 3.0 };
+        self.fill_px(x + 18.0, oy, 2.0, 2.0, rgba(254, 215, 170, a));
+    }
+
+    /// GPT / Other spirit: Animated Golden Wise Owl (cú hiền triết vàng, vỗ cánh nhẹ & chớp mắt).
+    fn draw_spirit_owl(&mut self, x: f32, y: f32, t: f32, blink: bool, op: f32) {
         let a = (248.0 * op) as u8;
+        let flap = if (t * 2.0).sin() > 0.0 { 1.0 } else { 0.0 };
         // Ear tufts
         self.fill_px(x + 2.0, y, 3.0, 4.0, rgba(251, 188, 4, a));
         self.fill_px(x + 13.0, y, 3.0, 4.0, rgba(251, 188, 4, a));
-        // Owl body
+        // Owl body + animated wings
         self.fill_px(x + 2.0, y + 3.0, 14.0, 13.0, rgba(234, 179, 8, a));
+        self.fill_px(x, y + 6.0 - flap, 2.0, 6.0, rgba(202, 138, 4, a));
+        self.fill_px(x + 16.0, y + 6.0 - flap, 2.0, 6.0, rgba(202, 138, 4, a));
         // Big wise eyes
         self.fill_px(x + 3.0, y + 6.0, 5.0, 5.0, rgba(254, 249, 195, a));
         self.fill_px(x + 10.0, y + 6.0, 5.0, 5.0, rgba(254, 249, 195, a));
-        self.fill_px(x + 5.0, y + 8.0, 2.0, 2.0, rgba(24, 24, 27, a));
-        self.fill_px(x + 11.0, y + 8.0, 2.0, 2.0, rgba(24, 24, 27, a));
+        if blink {
+            self.fill_px(x + 4.0, y + 8.0, 3.0, 1.0, rgba(24, 24, 27, a));
+            self.fill_px(x + 11.0, y + 8.0, 3.0, 1.0, rgba(24, 24, 27, a));
+        } else {
+            self.fill_px(x + 5.0, y + 8.0, 2.0, 2.0, rgba(24, 24, 27, a));
+            self.fill_px(x + 11.0, y + 8.0, 2.0, 2.0, rgba(24, 24, 27, a));
+        }
         // Beak
         self.fill_px(x + 8.0, y + 10.0, 2.0, 3.0, rgba(234, 67, 53, a));
     }

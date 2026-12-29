@@ -13,6 +13,7 @@ qi-platform = { path = "../qi-platform" }
 qi-render = { path = "../qi-render" }
 crossbeam-channel.workspace = true
 tiny-skia.workspace = true
+chrono.workspace = true
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

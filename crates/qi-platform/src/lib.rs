@@ -15,6 +15,7 @@ pub mod server;
 pub mod shelf;
 pub mod sound;
 pub mod system;
+pub mod taskbar;
 pub mod video;
 pub mod weather;
 
