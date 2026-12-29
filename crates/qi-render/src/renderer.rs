@@ -863,7 +863,7 @@ impl IslandRenderer {
                 rect.bottom - 2.0,
                 1.05,
                 op,
-                Some(HitAction::PomodoroToggle),
+                Some(HitAction::PetCat),
             );
 
             // 2. YOUR Pixel Mèo Mướp walking freely along the veranda beside you!
@@ -1683,10 +1683,11 @@ impl IslandRenderer {
         let rx = rect.left + 196.0;
         let mins = snap.pomodoro.remaining_secs / 60;
         let secs = snap.pomodoro.remaining_secs % 60;
-        let phase_vi = match snap.pomodoro.phase {
-            PomodoroPhase::Focus => "Đang tập trung",
-            PomodoroPhase::Break => "Đang nghỉ ngơi",
-            PomodoroPhase::Idle => "Pomodoro",
+        let phase_vi = match (snap.pomodoro.phase, snap.pomodoro.running) {
+            (PomodoroPhase::Focus, true) => "Đang tập trung",
+            (PomodoroPhase::Break, true) => "Đang nghỉ ngơi",
+            (PomodoroPhase::Focus | PomodoroPhase::Break, false) => "Đang tạm dừng",
+            (PomodoroPhase::Idle, _) => "Sẵn sàng",
         };
         self.text_ui(true, true, &format!("{:02}:{:02}", mins, secs), 23.0, rx, ay + 18.0, 118.0, TextAlign::Left, PRIMARY_M3, op);
         self.text_ui(false, false, &format!("{} · {}/{} ly", phase_vi, snap.hydration.cups_today, snap.hydration.daily_goal), 12.5, rx, ay + 44.0, 160.0, TextAlign::Left, ON_SURFACE_VAR, op);
@@ -1796,8 +1797,15 @@ impl IslandRenderer {
         let b1 = (full_w * 0.46).round();
         let b2 = (full_w * 0.25).round();
         let b3 = full_w - b1 - b2 - 12.0;
+        let pomo_btn_lbl = if snap.pomodoro.running {
+            "Tạm dừng"
+        } else if snap.pomodoro.phase != PomodoroPhase::Idle {
+            "Tiếp tục"
+        } else {
+            "Bắt đầu tập trung"
+        };
         self.draw_pixel_btn(
-            if snap.pomodoro.running { "Tạm dừng" } else { "Bắt đầu tập trung" },
+            pomo_btn_lbl,
             lx,
             by,
             b1,

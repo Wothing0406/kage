@@ -917,7 +917,7 @@ impl IslandCoordinator {
             return IslandMode::Dormant;
         }
 
-        if self.config.modules.pomodoro_timer && self.pomodoro.phase != PomodoroPhase::Idle {
+        if self.config.modules.pomodoro_timer && self.pomodoro.running {
             return IslandMode::CompactPomodoro;
         }
 
