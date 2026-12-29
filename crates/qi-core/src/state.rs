@@ -221,7 +221,7 @@ pub struct DockerContainerInfo {
     pub healthy: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ServerStatus {
     pub target: String,
     pub online: bool,
@@ -231,21 +231,6 @@ pub struct ServerStatus {
     pub uptime: String,
     pub containers: Vec<DockerContainerInfo>,
     pub last_error: Option<String>,
-}
-
-impl Default for ServerStatus {
-    fn default() -> Self {
-        Self {
-            target: String::new(),
-            online: false,
-            load_1m: String::new(),
-            ram_pct: 0,
-            disk_pct: 0,
-            uptime: String::new(),
-            containers: Vec::new(),
-            last_error: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -191,10 +191,8 @@ fn score_candidate(item: &LrcLibItem, cleaned_title: &str, artist: &str, target_
             score += 35;
         }
     }
-    if !qa.is_empty() && qa != "youtube" {
-        if an.contains(&qa) || qa.contains(&an) {
-            score += 40;
-        }
+    if !qa.is_empty() && qa != "youtube" && (an.contains(&qa) || qa.contains(&an)) {
+        score += 40;
     }
     // Strongly favor matching track duration so live/remix/radio edits don't drift or mismatch!
     if target_dur > 10.0 && item.duration > 10.0 {

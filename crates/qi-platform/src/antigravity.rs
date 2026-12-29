@@ -192,6 +192,7 @@ pub fn spawn_antigravity_monitor(cmd_tx: Sender<IslandCommand>, stop: Arc<Atomic
         .spawn(move || {
             let started = Instant::now();
             let mut last_sent = AntigravityStatus::default();
+            let mut cached_md: Option<(PathBuf, SystemTime, String, String)> = None;
 
             while !stop.load(Ordering::Relaxed) {
                 let (quotas, quota_note) = shared_quota
@@ -255,14 +256,23 @@ pub fn spawn_antigravity_monitor(cmd_tx: Sender<IslandCommand>, stop: Arc<Atomic
                                 let p = f.path();
                                 if p.extension().and_then(|e| e.to_str()) == Some("md") {
                                     if let Ok(mt) = f.metadata().and_then(|m| m.modified()) {
-                                        if latest_md.as_ref().map_or(true, |(t, _)| mt > *t) {
+                                        if latest_md.as_ref().is_none_or(|(t, _)| mt > *t) {
                                             latest_md = Some((mt, p));
                                         }
                                     }
                                 }
                             }
-                            if let Some((_, md_path)) = latest_md {
-                                if let Ok(txt) = fs::read_to_string(&md_path) {
+                            if let Some((md_mt, md_path)) = latest_md {
+                                // Only re-read the .md file when its path or mtime actually changes.
+                                let cache_hit = cached_md
+                                    .as_ref()
+                                    .is_some_and(|(cp, cmt, _, _)| cp == &md_path && *cmt == md_mt);
+                                if cache_hit {
+                                    if let Some((_, _, ref t, ref m)) = cached_md {
+                                        active_task = t.clone();
+                                        last_message = m.clone();
+                                    }
+                                } else if let Ok(txt) = fs::read_to_string(&md_path) {
                                     if let Some(h1) =
                                         txt.lines().find(|l| l.trim_start().starts_with("# "))
                                     {
@@ -272,6 +282,12 @@ pub fn spawn_antigravity_monitor(cmd_tx: Sender<IslandCommand>, stop: Arc<Atomic
                                         last_message =
                                             format!("Tài liệu mới: {}", fname.to_string_lossy());
                                     }
+                                    cached_md = Some((
+                                        md_path,
+                                        md_mt,
+                                        active_task.clone(),
+                                        last_message.clone(),
+                                    ));
                                 }
                             }
                         }
@@ -293,7 +309,7 @@ pub fn spawn_antigravity_monitor(cmd_tx: Sender<IslandCommand>, stop: Arc<Atomic
                     let _ = cmd_tx.send(IslandCommand::UpdateAntigravity(status));
                 }
 
-                thread::sleep(Duration::from_secs(3));
+                thread::sleep(Duration::from_secs(6));
             }
         })
         .ok();

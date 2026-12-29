@@ -263,16 +263,27 @@ fn find_char(service: &GattDeviceService, target: GUID) -> Option<GattCharacteri
     }
 }
 
+const ANCS_LOG_MAX_BYTES: u64 = 64 * 1024;
+
 fn log_ancs(msg: &str) {
     let path = qi_core::AppConfig::config_dir().join("ancs.log");
     if let Some(p) = path.parent() {
         let _ = std::fs::create_dir_all(p);
     }
+    let truncate = std::fs::metadata(&path)
+        .map(|m| m.len() >= ANCS_LOG_MAX_BYTES)
+        .unwrap_or(false);
     let ts = chrono::Local::now().format("%H:%M:%S");
-    let line = format!("[{ts}] {msg}\n");
+    let line = if truncate {
+        format!("[{ts}] --- log rotated (64KB cap) ---\n[{ts}] {msg}\n")
+    } else {
+        format!("[{ts}] {msg}\n")
+    };
     let _ = std::fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .append(!truncate)
+        .truncate(truncate)
         .open(path)
         .and_then(|mut f| {
             use std::io::Write;

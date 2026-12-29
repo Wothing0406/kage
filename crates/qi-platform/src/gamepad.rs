@@ -66,7 +66,7 @@ pub fn spawn_gamepad_monitor(cmd_tx: Sender<IslandCommand>, stop: Arc<AtomicBool
                         }));
                     }
                 }
-                thread::sleep(Duration::from_millis(700));
+                thread::sleep(Duration::from_millis(1000));
             }
         })
         .ok();

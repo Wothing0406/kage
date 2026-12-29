@@ -209,8 +209,10 @@ impl IslandCoordinator {
             secs_until_next: config.hydration_interval_mins * 60,
             alert_active: false,
         };
-        let mut pet = PetState::default();
-        pet.scene = config.dojo_scene;
+        let pet = PetState {
+            scene: config.dojo_scene,
+            ..PetState::default()
+        };
 
         let mut this = Self {
             config,
@@ -346,7 +348,7 @@ impl IslandCoordinator {
                     self.pinned_expanded = !self.pinned_expanded;
                     self.peek_active = self.pinned_expanded;
                     if self.pinned_expanded {
-                        if self.media.as_ref().map_or(false, |m| m.is_playing) {
+                        if self.media.as_ref().is_some_and(|m| m.is_playing) {
                             self.active_page = DeckPage::Media;
                         }
                         self.pull_y.set_target(4.0);
@@ -925,7 +927,7 @@ impl IslandCoordinator {
             && self
                 .media
                 .as_ref()
-                .map_or(false, |m| !m.title.is_empty() && m.is_playing);
+                .is_some_and(|m| !m.title.is_empty() && m.is_playing);
         if playing_media {
             return IslandMode::CompactMedia;
         }
@@ -962,7 +964,7 @@ impl IslandCoordinator {
             IslandMode::HydrationPrompt => (CatAction::Drink, false),
             IslandMode::CompactMedia => (CatAction::Music, false),
             IslandMode::ExpandedDeck if self.active_page == DeckPage::Media => {
-                if self.media.as_ref().map_or(false, |m| m.is_playing) {
+                if self.media.as_ref().is_some_and(|m| m.is_playing) {
                     (CatAction::Music, false)
                 } else {
                     (CatAction::Sit, false)
@@ -1044,7 +1046,7 @@ impl IslandCoordinator {
                     || self
                         .media
                         .as_ref()
-                        .map_or(false, |m| m.is_playing && !m.lyrics.is_empty()));
+                        .is_some_and(|m| m.is_playing && !m.lyrics.is_empty()));
             if hold_for_video_or_lyrics {
                 self.leave_grace_secs = 0.0;
             } else {
@@ -1237,7 +1239,7 @@ impl IslandCoordinator {
             || self.cat_reaction.is_some()
             || self.active_toast.is_some()
             || self.hydration.alert_active
-            || self.media.as_ref().map_or(false, |m| m.is_playing)
+            || self.media.as_ref().is_some_and(|m| m.is_playing)
     }
 
     pub fn snapshot(&self) -> IslandSnapshot {

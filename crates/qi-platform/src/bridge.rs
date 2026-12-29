@@ -172,13 +172,13 @@ pub fn spawn_bridge_server(cmd_tx: Sender<IslandCommand>, stop: Arc<AtomicBool>)
             let Ok(listener) = TcpListener::bind(BRIDGE_ADDR) else {
                 return;
             };
-            let _ = listener.set_nonblocking(true);
-            while !stop.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, _)) => handle_client(stream, &cmd_tx),
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(120));
-                    }
+            // Blocking accept: 0 idle CPU wakeups and 0 ms latency when Chrome extension connects.
+            for incoming in listener.incoming() {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                match incoming {
+                    Ok(stream) => handle_client(stream, &cmd_tx),
                     Err(_) => thread::sleep(Duration::from_millis(250)),
                 }
             }

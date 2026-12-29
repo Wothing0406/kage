@@ -173,7 +173,7 @@ fn create_settings_window(
 
 fn rr_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
-    let k = r * 0.55228475;
+    let k = r * 0.552_284_8;
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);
     pb.line_to(x + w - r, y);
@@ -634,6 +634,7 @@ impl SettingsState {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stepper_row(
         &mut self,
         pix: &mut Pixmap,
@@ -843,7 +844,12 @@ unsafe extern "system" fn settings_wnd_proc(
                 if let Some(st) = cell.borrow_mut().as_mut() {
                     let pix = st.render_to_pixmap(cw, ch);
                     let mut bgra = vec![0u8; pix.data().len()];
-                    for (d, s) in bgra.chunks_exact_mut(4).zip(pix.data().chunks_exact(4)) {
+                    for (d, s) in bgra
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(pix.data().as_chunks::<4>().0.iter())
+                    {
                         d[0] = s[2];
                         d[1] = s[1];
                         d[2] = s[0];

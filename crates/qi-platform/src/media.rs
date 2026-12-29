@@ -200,7 +200,7 @@ pub fn spawn_media_monitor(
                         } else if let Some((raw_title, raw_artist)) = {
                             // Media properties are a cross-process RPC: refresh ~1/s, not every tick.
                             poll_n = poll_n.wrapping_add(1);
-                            if poll_n % 3 == 1 || cached_props.as_ref().map_or(true, |c| c.2 != source_raw) {
+                            if poll_n % 3 == 1 || cached_props.as_ref().is_none_or(|c| c.2 != source_raw) {
                                 cached_props = session
                                     .TryGetMediaPropertiesAsync()
                                     .and_then(|op| op.get())
@@ -360,7 +360,7 @@ pub fn latest_screenshot_path() -> Option<std::path::PathBuf> {
                 .metadata()
                 .and_then(|m| m.modified())
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            if best.as_ref().map_or(true, |(t, _)| modified > *t) {
+            if best.as_ref().is_none_or(|(t, _)| modified > *t) {
                 best = Some((modified, path));
             }
         }

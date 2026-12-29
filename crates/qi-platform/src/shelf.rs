@@ -228,7 +228,7 @@ pub fn spawn_clipboard_monitor(cmd_tx: Sender<IslandCommand>, stop: Arc<AtomicBo
                         if let Ok(h) = GetClipboardData(CF_DIB_ID) {
                             let hglob = windows::Win32::Foundation::HGLOBAL(h.0);
                             let sz = windows::Win32::System::Memory::GlobalSize(hglob);
-                            if sz >= 40 && sz <= 24 * 1024 * 1024 {
+                            if (40..=24 * 1024 * 1024).contains(&sz) {
                                 let ptr = GlobalLock(hglob) as *const u8;
                                 if !ptr.is_null() {
                                     let slice = std::slice::from_raw_parts(ptr, sz);

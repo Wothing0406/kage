@@ -260,6 +260,7 @@ fn main() {
 
             let mut active = false;
             let mut fast = false;
+            let mut hidden_idle = false;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     if app.reload_chibi_pending {
@@ -299,11 +300,9 @@ fn main() {
                                     app.coordinator.handle(IslandCommand::SetCamOn(false));
                                 }
                             }
-                            (_, IslandMode::Hidden) => {
-                                if snap.cam_on {
-                                    qi_platform::camera::stop_camera();
-                                    app.coordinator.handle(IslandCommand::SetCamOn(false));
-                                }
+                            (_, IslandMode::Hidden) if snap.cam_on => {
+                                qi_platform::camera::stop_camera();
+                                app.coordinator.handle(IslandCommand::SetCamOn(false));
                             }
                             _ => {}
                         }
@@ -323,10 +322,10 @@ fn main() {
                         app.dirty = true;
                     }
 
-                    let mut is_dormant_settled = false;
+                    let mut is_hidden = false;
                     if app.window_visible {
                         let dormant = snap.mode == IslandMode::Dormant;
-                        is_dormant_settled = dormant && !ticking && !app.dirty;
+                        let is_dormant_settled = dormant && !ticking && !app.dirty;
                         if is_dormant_settled {
                             // Zero-CPU sleeping hairline: skip sprite advancing & periodic repaints!
                             active = false;
@@ -349,8 +348,9 @@ fn main() {
                         }
                     } else {
                         active = false;
+                        is_hidden = true;
                     }
-                    let _ = is_dormant_settled;
+                    hidden_idle = is_hidden;
                 }
             });
 
@@ -362,8 +362,8 @@ fn main() {
                     std::thread::sleep(frame - elapsed);
                 }
             } else {
-                // Deep idle (~0% CPU) while dormant hairline or hidden.
-                std::thread::sleep(Duration::from_millis(120));
+                // Deep idle (~0% CPU) while dormant hairline (120ms) or hidden/fullscreen (200ms).
+                std::thread::sleep(Duration::from_millis(if hidden_idle { 200 } else { 120 }));
             }
         }
 
@@ -463,7 +463,7 @@ unsafe extern "system" fn island_wnd_proc(
             let _ = ScreenToClient(hwnd, &mut pt);
 
             let inside = APP.with(|cell| {
-                cell.borrow().as_ref().map_or(false, |app| {
+                cell.borrow().as_ref().is_some_and(|app| {
                     app.window_visible
                         && app.coordinator.current_mode() != IslandMode::Hidden
                         && app.renderer.is_inside_pill(pt.x as f32, pt.y as f32)
@@ -887,7 +887,7 @@ unsafe extern "system" fn island_wnd_proc(
             LRESULT(0)
         }
         WM_COMMAND => {
-            let cmd_id = (wparam.0 & 0xFFFF) as usize;
+            let cmd_id = wparam.0 & 0xFFFF;
             let mut open_settings_args: Option<(Sender<IslandCommand>, AppConfig)> = None;
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {

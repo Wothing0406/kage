@@ -19,7 +19,7 @@ pub fn extract_first_url(text: &str) -> Option<String> {
         .split_whitespace()
         .next()
         .unwrap_or(tail)
-        .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ')' | ']' | '>' | '"' | '\''));
+        .trim_end_matches(['.', ',', ';', ')', ']', '>', '"', '\'']);
     if raw.len() > 10 {
         Some(raw.to_string())
     } else {
@@ -141,7 +141,7 @@ pub fn spawn_notification_monitor(cmd_tx: Sender<IslandCommand>, stop: Arc<Atomi
                     }
                     initialized = true;
                 }
-                thread::sleep(Duration::from_millis(900));
+                thread::sleep(Duration::from_millis(1200));
             }
 
             CoUninitialize();

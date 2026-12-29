@@ -1,21 +1,16 @@
 use serde::{Deserialize, Serialize};
 
 /// Preset physics profiles tuned for 60-240Hz display refresh rates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpringPreset {
     /// Classic iOS Dynamic Island elastic overshoot and snappy settle.
+    #[default]
     IosBouncy,
     /// Tight, responsive developer feel with minimal overshoot.
     SnappyNeo,
     /// Critically damped silky morph with zero bounce.
     SilkySmooth,
-}
-
-impl Default for SpringPreset {
-    fn default() -> Self {
-        Self::IosBouncy
-    }
 }
 
 impl SpringPreset {

@@ -3,20 +3,15 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccentTheme {
+    #[default]
     NeoGoogle,
     Emerald,
     Cyan,
     Amber,
     Monochrome,
-}
-
-impl Default for AccentTheme {
-    fn default() -> Self {
-        Self::NeoGoogle
-    }
 }
 
 impl AccentTheme {
@@ -41,18 +36,13 @@ impl AccentTheme {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DojoScene {
+    #[default]
     TokyoNight,
     GoogleDesk,
     MatchaRoom,
-}
-
-impl Default for DojoScene {
-    fn default() -> Self {
-        Self::TokyoNight
-    }
 }
 
 impl DojoScene {
@@ -73,18 +63,13 @@ impl DojoScene {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RestingLabel {
     ClockOnly,
+    #[default]
     PcNameAndClock,
     PcNameOnly,
-}
-
-impl Default for RestingLabel {
-    fn default() -> Self {
-        Self::PcNameAndClock
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,8 +201,7 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         fs::write(path, json)
     }
 }
@@ -232,11 +216,13 @@ mod tests {
         let path = dir.join("config.json");
         let _ = fs::remove_file(&path);
 
-        let mut cfg = AppConfig::default();
-        cfg.accent_theme = AccentTheme::Cyan;
-        cfg.hydration_interval_mins = 30;
-        cfg.spring_preset = SpringPreset::SnappyNeo;
-        cfg.dojo_scene = DojoScene::GoogleDesk;
+        let cfg = AppConfig {
+            accent_theme: AccentTheme::Cyan,
+            hydration_interval_mins: 30,
+            spring_preset: SpringPreset::SnappyNeo,
+            dojo_scene: DojoScene::GoogleDesk,
+            ..AppConfig::default()
+        };
         cfg.save_to(&path).expect("save config");
 
         let loaded = AppConfig::load_from(&path);

@@ -189,7 +189,7 @@ impl IslandRenderer {
         let r = self.last_pill_rect;
         if self.last_dormant {
             // Strict top-edge 160x10 strip so browser tabs below are NEVER blocked!
-            return lx >= r.left && lx <= r.right && ly >= 0.0 && ly <= 10.0;
+            return lx >= r.left && lx <= r.right && (0.0..=10.0).contains(&ly);
         }
         lx >= r.left - 8.0 && lx <= r.right + 8.0 && ly >= (r.top - 26.0).max(0.0) && ly <= r.bottom + 8.0
     }
@@ -389,7 +389,12 @@ impl IslandRenderer {
         unsafe {
             let src = self.pixmap.data();
             let dst = std::slice::from_raw_parts_mut(self.dib_bits, src.len());
-            for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            for (d, s) in dst
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<4>().0.iter())
+            {
                 d[0] = s[2];
                 d[1] = s[1];
                 d[2] = s[0];
@@ -478,6 +483,7 @@ impl IslandRenderer {
     }
 
     /// Draws a chunky segmented Pixel-Art Progress Bar (100% pixel game vibe!)
+    #[allow(clippy::too_many_arguments)]
     fn draw_pixel_bar(&mut self, x: f32, y: f32, w: f32, h: f32, frac: f32, color: [u8; 3], op: f32) {
         self.fill_px(x, y, w, h, rgba(16, 20, 30, (230.0 * op) as u8));
         self.fill_px(x, y, w, 1.0, rgba(58, 68, 92, (200.0 * op) as u8));
@@ -539,6 +545,7 @@ impl IslandRenderer {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_pixel_cat(
         &mut self,
         action: CatAction,

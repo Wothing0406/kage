@@ -4,13 +4,13 @@
 
 **An ultra-lightweight Dynamic Island for Windows 10/11 — written in pure Rust.**
 
-**~2.2 MB** standalone binary · **~13.6 MB** Private RAM · **Zero Electron · Zero WebView2**
+**~2.1 MB** standalone binary · **~13.4 MB** Private RAM · **Zero Electron · Zero WebView2**
 
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows)
 ![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust)
 ![License](https://img.shields.io/badge/License-MIT-34A853?style=flat-square)
-![RAM](https://img.shields.io/badge/Idle%20RAM-~13.6%20MB-4285F4?style=flat-square)
-![Binary](https://img.shields.io/badge/Release%20Binary-2.20%20MB-FBBC04?style=flat-square)
+![RAM](https://img.shields.io/badge/Idle%20RAM-~13.4%20MB-4285F4?style=flat-square)
+![Binary](https://img.shields.io/badge/Release%20Binary-2.11%20MB-FBBC04?style=flat-square)
 
 </div>
 
@@ -24,7 +24,7 @@
 
 ## What Kage Replaces
 
-Instead of running 4–5 separate background tray apps, Kage bundles the daily desktop utilities into a single **~13.6 MB** pill that hides as a `160 × 3 px` rail flush at the top edge of your screen:
+Instead of running 4–5 separate background tray apps, Kage bundles the daily desktop utilities into a single **~13.4 MB** pill that hides as a `160 × 3 px` rail flush at the top edge of your screen:
 
 | Typical Windows setup | Replaced by in Kage |
 | --- | --- |
@@ -43,8 +43,8 @@ Measured directly on the current release build (`Windows 11 x64`, `target/releas
 
 | Metric | Kage (Release) |
 | --- | --- |
-| Standalone binary | **2.20 MB** (`opt-level=3`, `lto="fat"`, `strip=true`) |
-| Private RAM (running) | **~13.6 MB** |
+| Standalone binary | **2.11 MB** (`opt-level=3`, `lto="fat"`, `strip=true`) |
+| Private RAM (running) | **~13.4 MB** |
 | Runtime dependencies | **None** (no Electron, no Chromium, no .NET, no WebView2, no OpenCV) |
 | Rendering | Pure CPU-backed `tiny-skia` + Win32 layered window |
 | Idle behavior | Sleeps when hidden (`Dormant`); skips animation ticks & repaints until hovered |

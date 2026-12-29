@@ -210,12 +210,13 @@ fn handle_client(mut stream: TcpStream, cmd_tx: &Sender<IslandCommand>) {
                 Err(_) => break,
             }
         }
-        if payload.len() == content_len && content_len > 0 {
-            if std::fs::write(&out_path, &payload).is_ok() {
-                let _ = cmd_tx.send(IslandCommand::DropFiles(vec![out_path]));
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
-                return;
-            }
+        if payload.len() == content_len
+            && content_len > 0
+            && std::fs::write(&out_path, &payload).is_ok()
+        {
+            let _ = cmd_tx.send(IslandCommand::DropFiles(vec![out_path]));
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
+            return;
         }
         let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 10\r\n\r\nINCOMPLETE");
         return;
@@ -235,13 +236,13 @@ pub fn spawn_kagedrop_server(cmd_tx: Sender<IslandCommand>, stop: Arc<AtomicBool
             let Ok(listener) = TcpListener::bind(("0.0.0.0", KAGEDROP_PORT)) else {
                 return;
             };
-            let _ = listener.set_nonblocking(true);
-            while !stop.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, _)) => handle_client(stream, &cmd_tx),
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(120));
-                    }
+            // Blocking accept: 0 idle CPU wakeups and 0 ms latency when phone drops a file or alert.
+            for incoming in listener.incoming() {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                match incoming {
+                    Ok(stream) => handle_client(stream, &cmd_tx),
                     Err(_) => thread::sleep(Duration::from_millis(250)),
                 }
             }
