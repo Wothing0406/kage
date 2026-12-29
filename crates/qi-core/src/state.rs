@@ -197,6 +197,7 @@ impl ShelfItem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceCategory {
+    Phone,
     Gamepad,
     Headset,
     Bluetooth,

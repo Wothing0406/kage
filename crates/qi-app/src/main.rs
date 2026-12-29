@@ -404,6 +404,7 @@ unsafe extern "system" fn island_wnd_proc(
         0x0219 => {
             // WM_DEVICECHANGE: USB / 2.4GHz / Bluetooth arrival or removal -> immediate rescan!
             qi_platform::devices::trigger_device_rescan();
+            qi_platform::ble_ancs::trigger_ancs_rescan();
             LRESULT(1)
         }
         WM_HOTKEY => {

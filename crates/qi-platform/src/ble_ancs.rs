@@ -12,14 +12,14 @@
 
 use crossbeam_channel::Sender;
 use qi_core::{IslandCommand, NotificationToast};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use windows::core::GUID;
-use windows::Devices::Bluetooth::BluetoothLEDevice;
+use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothLEDevice};
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristic, GattClientCharacteristicConfigurationDescriptorValue, GattDeviceService,
     GattSharingMode, GattValueChangedEventArgs, GattWriteOption,
@@ -36,37 +36,54 @@ pub const ANCS_DATA_SOURCE_UUID: GUID = GUID::from_u128(0x22eac6e9_24d6_4bb5_be4
 /// ANCS EventFlagPreExisting: notification already existed before we subscribed (ignore it!).
 pub const ANCS_FLAG_PRE_EXISTING: u8 = 0x04;
 
-static ANCS_CONNECTED: AtomicBool = AtomicBool::new(false);
-static ACTIVE_CALL_UID: AtomicU32 = AtomicU32::new(0);
-static ANCS_ACTION_TX: OnceLock<Sender<(u32, bool)>> = OnceLock::new();
+type ActionTxMap = HashMap<u64, Sender<(u32, bool)>>;
+
+static ANCS_CONNECTED_COUNT: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_CALL_OWNER: OnceLock<Mutex<Option<(u64, u32)>>> = OnceLock::new();
+static ANCS_ACTION_TXS: OnceLock<Mutex<ActionTxMap>> = OnceLock::new();
+static RESCAN_TX: OnceLock<Sender<()>> = OnceLock::new();
+
+fn active_call_slot() -> &'static Mutex<Option<(u64, u32)>> {
+    ACTIVE_CALL_OWNER.get_or_init(|| Mutex::new(None))
+}
+
+fn action_tx_map() -> &'static Mutex<ActionTxMap> {
+    ANCS_ACTION_TXS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Signals the BLE ANCS supervisor to rescan immediately (called on Win32 `WM_DEVICECHANGE`).
+pub fn trigger_ancs_rescan() {
+    if let Some(tx) = RESCAN_TX.get() {
+        let _ = tx.try_send(());
+    }
+}
+
+fn dispatch_call_action(positive: bool) -> bool {
+    let target = active_call_slot().lock().ok().and_then(|mut g| g.take());
+    let Some((mac, uid)) = target else {
+        return false;
+    };
+    action_tx_map()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&mac).cloned())
+        .map(|tx| tx.try_send((uid, positive)).is_ok())
+        .unwrap_or(false)
+}
 
 /// Answers the active iPhone incoming call via native BLE ANCS Control Point.
 pub fn answer_active_call() -> bool {
-    let uid = ACTIVE_CALL_UID.swap(0, Ordering::Relaxed);
-    if uid == 0 {
-        return false;
-    }
-    ANCS_ACTION_TX
-        .get()
-        .map(|tx| tx.try_send((uid, true)).is_ok())
-        .unwrap_or(false)
+    dispatch_call_action(true)
 }
 
 /// Declines the active iPhone incoming call via native BLE ANCS Control Point.
 pub fn decline_active_call() -> bool {
-    let uid = ACTIVE_CALL_UID.swap(0, Ordering::Relaxed);
-    if uid == 0 {
-        return false;
-    }
-    ANCS_ACTION_TX
-        .get()
-        .map(|tx| tx.try_send((uid, false)).is_ok())
-        .unwrap_or(false)
+    dispatch_call_action(false)
 }
 
-/// Returns true while a live BLE ANCS subscription to an iPhone is active.
+/// Returns true while at least one live BLE ANCS subscription to a paired iPhone is active.
 pub fn is_ancs_connected() -> bool {
-    ANCS_CONNECTED.load(Ordering::Relaxed)
+    ANCS_CONNECTED_COUNT.load(Ordering::Relaxed) > 0
 }
 
 /// Returns true only when an ANCS event is a brand-new incoming notification (not pre-existing history).
@@ -303,224 +320,313 @@ pub fn extract_bt_addr_from_id(id: &str) -> Option<u64> {
     }
 }
 
-fn open_ancs_service(id: &windows::core::HSTRING, id_str: &str) -> Option<GattDeviceService> {
-    match GattDeviceService::FromIdAsync(id).and_then(|op| op.get()) {
-        Ok(s) => return Some(s),
-        Err(e) => {
-            log_ancs(&format!("FromId err ({e:?}): {id_str}"));
-        }
+fn open_ancs_session_handles(
+    id: &windows::core::HSTRING,
+    mac: u64,
+) -> Option<(Option<BluetoothLEDevice>, GattDeviceService)> {
+    let ble_dev = BluetoothLEDevice::FromBluetoothAddressAsync(mac)
+        .and_then(|op| op.get())
+        .ok();
+    if let Ok(s) = GattDeviceService::FromIdAsync(id).and_then(|op| op.get()) {
+        return Some((ble_dev, s));
     }
-    // Fallback: open via BluetoothLEDevice::FromBluetoothAddressAsync -> GetGattServicesForUuidAsync
-    let addr = extract_bt_addr_from_id(id_str)?;
-    let dev = match BluetoothLEDevice::FromBluetoothAddressAsync(addr).and_then(|op| op.get()) {
-        Ok(d) => d,
-        Err(e) => {
-            log_ancs(&format!("FromBluetoothAddress(0x{addr:012x}) err: {e:?}"));
-            return None;
-        }
-    };
+    let dev = ble_dev?;
     let svcs = match dev.GetGattServicesForUuidAsync(ANCS_SERVICE_UUID).and_then(|op| op.get()) {
         Ok(r) => r,
         Err(e) => {
-            log_ancs(&format!("GetGattServicesForUuid err: {e:?}"));
+            log_ancs(&format!("GetGattServicesForUuid(0x{mac:012x}) err: {e:?}"));
             return None;
         }
     };
     let list = svcs.Services().ok()?;
     if list.Size().ok()? > 0 {
-        log_ancs(&format!("Opened ANCS via FromBluetoothAddress(0x{addr:012x})!"));
-        list.GetAt(0).ok()
+        let svc = list.GetAt(0).ok()?;
+        log_ancs(&format!("Opened ANCS via FromBluetoothAddress(0x{mac:012x})!"));
+        Some((Some(dev), svc))
     } else {
-        log_ancs(&format!("FromBluetoothAddress(0x{addr:012x}) returned 0 ANCS services"));
+        log_ancs(&format!("0 ANCS services on 0x{mac:012x}"));
         None
     }
 }
 
-fn try_run_ancs_session(cmd_tx: &Sender<IslandCommand>, stop: &Arc<AtomicBool>) -> bool {
-    let Ok(selector) = GattDeviceService::GetDeviceSelectorFromUuid(ANCS_SERVICE_UUID) else {
-        log_ancs("selector err");
-        return false;
+fn run_device_ancs_session(
+    id_str: String,
+    mac: u64,
+    cmd_tx: Sender<IslandCommand>,
+    stop: Arc<AtomicBool>,
+) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let id = windows::core::HSTRING::from(id_str.as_str());
+    let Some((ble_dev, service)) = open_ancs_session_handles(&id, mac) else {
+        unsafe { CoUninitialize() };
+        return;
     };
-    let Ok(devs) = DeviceInformation::FindAllAsyncAqsFilter(&selector)
-        .and_then(|op| op.get())
-    else {
-        log_ancs("find_all err");
-        return false;
-    };
-    let count = devs.Size().unwrap_or(0);
-    if count == 0 {
-        log_ancs("found=0 ANCS services");
-        return false;
+
+    // Only subscribe when the paired iPhone is actually reachable right now.
+    if let Some(ref dev) = ble_dev {
+        if let Ok(BluetoothConnectionStatus::Disconnected) = dev.ConnectionStatus() {
+            unsafe { CoUninitialize() };
+            return;
+        }
     }
 
-    log_ancs(&format!("found={count} ANCS services"));
+    let access = service.RequestAccessAsync().and_then(|op| op.get());
+    let open_st = service
+        .OpenAsync(GattSharingMode::SharedReadAndWrite)
+        .and_then(|op| op.get());
+    log_ancs(&format!("ANCS 0x{mac:012x} access={access:?} open={open_st:?}"));
+
+    let (Some(notif_src), Some(ctrl_pt), Some(data_src)) = (
+        find_char(&service, ANCS_NOTIF_SOURCE_UUID),
+        find_char(&service, ANCS_CONTROL_POINT_UUID),
+        find_char(&service, ANCS_DATA_SOURCE_UUID),
+    ) else {
+        log_ancs(&format!("skip missing chars: 0x{mac:012x}"));
+        unsafe { CoUninitialize() };
+        return;
+    };
+
+    let disconnected = Arc::new(AtomicBool::new(false));
+    let conn_token = ble_dev.as_ref().and_then(|dev| {
+        let flag = disconnected.clone();
+        let handler = TypedEventHandler::<BluetoothLEDevice, windows::core::IInspectable>::new(
+            move |sender_opt, _| {
+                if let Some(d) = sender_opt.as_ref() {
+                    if let Ok(BluetoothConnectionStatus::Disconnected) = d.ConnectionStatus() {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                }
+                Ok(())
+            },
+        );
+        dev.ConnectionStatusChanged(&handler).ok()
+    });
+
+    let pending_cats: Arc<Mutex<HashMap<u32, u8>>> = Arc::new(Mutex::new(HashMap::new()));
+    let data_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+
+    // Subscribe Data Source (Notify) -> decode Title / Message / AppId and push to Kage!
+    let ds_tx = cmd_tx.clone();
+    let ds_cats = pending_cats.clone();
+    let ds_buf = data_buf.clone();
+    let ds_handler = TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
+        move |_, args_opt| {
+            let Some(args) = args_opt.as_ref() else {
+                return Ok(());
+            };
+            let Some(chunk) = read_ibuffer(args) else {
+                return Ok(());
+            };
+            let parsed = {
+                let mut buf = ds_buf.lock().unwrap();
+                if buf.len() > 2048 {
+                    buf.clear();
+                }
+                buf.extend_from_slice(&chunk);
+                if let Some(attr) = parse_data_source_response(&buf) {
+                    buf.clear();
+                    Some(attr)
+                } else {
+                    None
+                }
+            };
+            if let Some(attr) = parsed {
+                let cat_id = ds_cats.lock().unwrap().remove(&attr.uid).unwrap_or(0);
+                let (cat_name, badge) = category_label(cat_id);
+                let app_name = friendly_ios_app(&attr.app_id, cat_name);
+                let title = if attr.title.is_empty() {
+                    cat_name.to_string()
+                } else {
+                    attr.title
+                };
+                log_ancs(&format!(
+                    "DATA 0x{mac:012x} uid={} cat={cat_id} app={app_name} title={title}",
+                    attr.uid
+                ));
+                let _ = ds_tx.send(IslandCommand::PushNotification(NotificationToast {
+                    badge_tag: badge.into(),
+                    app_name,
+                    title,
+                    body: attr.message,
+                    url: None,
+                }));
+            }
+            Ok(())
+        },
+    );
+    let _ = data_src.ValueChanged(&ds_handler);
+    if let Err(e) = data_src
+        .WriteClientCharacteristicConfigurationDescriptorAsync(
+            GattClientCharacteristicConfigurationDescriptorValue::Notify,
+        )
+        .and_then(|op| op.get())
+    {
+        log_ancs(&format!("data_src CCCD err (0x{mac:012x}): {e:?}"));
+        if let (Some(ref dev), Some(tok)) = (&ble_dev, conn_token) {
+            let _ = dev.RemoveConnectionStatusChanged(tok);
+        }
+        unsafe { CoUninitialize() };
+        return;
+    }
+
+    // Subscribe Notification Source (Notify) -> ask Control Point for full title/message.
+    let ns_tx = cmd_tx;
+    let ns_cats = pending_cats;
+    let ns_ctrl = ctrl_pt;
+    let ns_ctrl_loop = ns_ctrl.clone();
+    let subscribed_at = std::time::Instant::now();
+    let ns_handler = TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
+        move |_, args_opt| {
+            let Some(args) = args_opt.as_ref() else {
+                return Ok(());
+            };
+            let Some(bytes) = read_ibuffer(args) else {
+                return Ok(());
+            };
+            let Some(ev) = parse_notification_source(&bytes) else {
+                return Ok(());
+            };
+            log_ancs(&format!(
+                "EVENT 0x{mac:012x} id={:?} flags=0x{:02x} cat={} uid={}",
+                ev.event_id, ev.event_flags, ev.category_id, ev.uid
+            ));
+            // Skip initial burst of old notifications iOS replays right after subscribe (keep incoming calls!).
+            if ev.category_id != 1 && subscribed_at.elapsed() < Duration::from_secs(3) {
+                return Ok(());
+            }
+            if is_new_incoming_event(&ev) {
+                ns_cats.lock().unwrap().insert(ev.uid, ev.category_id);
+                if ev.category_id == 1 {
+                    if let Ok(mut g) = active_call_slot().lock() {
+                        *g = Some((mac, ev.uid));
+                    }
+                    let _ = ns_tx.send(IslandCommand::PushNotification(NotificationToast {
+                        badge_tag: "CALL".into(),
+                        app_name: "Cuộc gọi iPhone".into(),
+                        title: "Cuộc gọi đến trên iPhone".into(),
+                        body: "Đang lấy tên người gọi...".into(),
+                        url: None,
+                    }));
+                }
+                let cmd = build_get_notification_attributes(ev.uid);
+                let _ = write_gatt(&ns_ctrl, &cmd);
+            }
+            Ok(())
+        },
+    );
+    let _ = notif_src.ValueChanged(&ns_handler);
+    if let Err(e) = notif_src
+        .WriteClientCharacteristicConfigurationDescriptorAsync(
+            GattClientCharacteristicConfigurationDescriptorValue::Notify,
+        )
+        .and_then(|op| op.get())
+    {
+        log_ancs(&format!("notif_src CCCD err (0x{mac:012x}): {e:?}"));
+        if let (Some(ref dev), Some(tok)) = (&ble_dev, conn_token) {
+            let _ = dev.RemoveConnectionStatusChanged(tok);
+        }
+        unsafe { CoUninitialize() };
+        return;
+    }
+
+    // Successfully subscribed! Hold session until app exits OR iPhone disconnects.
+    log_ancs(&format!("SUBSCRIBED OK: 0x{mac:012x}"));
+    let (act_tx, act_rx) = crossbeam_channel::bounded::<(u32, bool)>(8);
+    if let Ok(mut map) = action_tx_map().lock() {
+        map.insert(mac, act_tx);
+    }
+    ANCS_CONNECTED_COUNT.fetch_add(1, Ordering::Relaxed);
+
+    while !stop.load(Ordering::Relaxed) && !disconnected.load(Ordering::Relaxed) {
+        if let Ok((uid, positive)) = act_rx.recv_timeout(Duration::from_secs(1)) {
+            let cmd = build_perform_action(uid, positive);
+            let ok = write_gatt(&ns_ctrl_loop, &cmd);
+            log_ancs(&format!("ACTION 0x{mac:012x} uid={uid} positive={positive} ok={ok}"));
+        }
+        if let Some(ref dev) = ble_dev {
+            if let Ok(BluetoothConnectionStatus::Disconnected) = dev.ConnectionStatus() {
+                disconnected.store(true, Ordering::Relaxed);
+                break;
+            }
+        }
+    }
+
+    ANCS_CONNECTED_COUNT.fetch_sub(1, Ordering::Relaxed);
+    if let Ok(mut map) = action_tx_map().lock() {
+        map.remove(&mac);
+    }
+    if let Ok(mut g) = active_call_slot().lock() {
+        if g.is_some_and(|(owner, _)| owner == mac) {
+            *g = None;
+        }
+    }
+    if let (Some(ref dev), Some(tok)) = (&ble_dev, conn_token) {
+        let _ = dev.RemoveConnectionStatusChanged(tok);
+    }
+    log_ancs(&format!("DISCONNECTED: 0x{mac:012x} (will auto-reconnect)"));
+    unsafe { CoUninitialize() };
+}
+
+fn scan_and_spawn_ancs(
+    cmd_tx: &Sender<IslandCommand>,
+    stop: &Arc<AtomicBool>,
+    active_macs: &Arc<Mutex<HashSet<u64>>>,
+) {
+    let Ok(selector) = GattDeviceService::GetDeviceSelectorFromUuid(ANCS_SERVICE_UUID) else {
+        log_ancs("selector err");
+        return;
+    };
+    let Ok(devs) = DeviceInformation::FindAllAsyncAqsFilter(&selector).and_then(|op| op.get()) else {
+        return;
+    };
+    let count = devs.Size().unwrap_or(0);
     for i in 0..count {
         let Ok(info) = devs.GetAt(i) else { continue };
         let Ok(id) = info.Id() else { continue };
         let id_str = id.to_string_lossy();
-        let Some(service) = open_ancs_service(&id, &id_str) else {
+        let Some(mac) = extract_bt_addr_from_id(&id_str) else {
             continue;
         };
-        let access = service.RequestAccessAsync().and_then(|op| op.get());
-        let open_st = service
-            .OpenAsync(GattSharingMode::SharedReadAndWrite)
-            .and_then(|op| op.get());
-        log_ancs(&format!("ANCS access={access:?} open={open_st:?}"));
-        let (Some(notif_src), Some(ctrl_pt), Some(data_src)) = (
-            find_char(&service, ANCS_NOTIF_SOURCE_UUID),
-            find_char(&service, ANCS_CONTROL_POINT_UUID),
-            find_char(&service, ANCS_DATA_SOURCE_UUID),
-        ) else {
-            log_ancs(&format!("skip missing chars: {id_str}"));
-            continue;
-        };
-
-        let pending_cats: Arc<Mutex<HashMap<u32, u8>>> = Arc::new(Mutex::new(HashMap::new()));
-        let data_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-
-        // Subscribe Data Source (Notify) -> decode Title / Message / AppId and push to Kage!
-        let ds_tx = cmd_tx.clone();
-        let ds_cats = pending_cats.clone();
-        let ds_buf = data_buf.clone();
-        let ds_handler = TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
-            move |_, args_opt| {
-                let Some(args) = args_opt.as_ref() else {
-                    return Ok(());
-                };
-                let Some(chunk) = read_ibuffer(args) else {
-                    return Ok(());
-                };
-                let parsed = {
-                    let mut buf = ds_buf.lock().unwrap();
-                    if buf.len() > 2048 {
-                        buf.clear();
-                    }
-                    buf.extend_from_slice(&chunk);
-                    if let Some(attr) = parse_data_source_response(&buf) {
-                        buf.clear();
-                        Some(attr)
-                    } else {
-                        None
-                    }
-                };
-                if let Some(attr) = parsed {
-                    let cat_id = ds_cats.lock().unwrap().remove(&attr.uid).unwrap_or(0);
-                    let (cat_name, badge) = category_label(cat_id);
-                    let app_name = friendly_ios_app(&attr.app_id, cat_name);
-                    let title = if attr.title.is_empty() {
-                        cat_name.to_string()
-                    } else {
-                        attr.title
-                    };
-                    log_ancs(&format!("DATA uid={} cat={cat_id} app={app_name} title={title}", attr.uid));
-                    let _ = ds_tx.send(IslandCommand::PushNotification(NotificationToast {
-                        badge_tag: badge.into(),
-                        app_name,
-                        title,
-                        body: attr.message,
-                        url: None,
-                    }));
-                }
-                Ok(())
-            },
-        );
-        let _ = data_src.ValueChanged(&ds_handler);
-        if let Err(e) = data_src
-            .WriteClientCharacteristicConfigurationDescriptorAsync(
-                GattClientCharacteristicConfigurationDescriptorValue::Notify,
-            )
-            .and_then(|op| op.get())
-        {
-            log_ancs(&format!("data_src CCCD err ({e:?}): {id_str}"));
+        let inserted = active_macs
+            .lock()
+            .map(|mut s| s.insert(mac))
+            .unwrap_or(false);
+        if !inserted {
             continue;
         }
 
-        // Subscribe Notification Source (Notify) -> ask Control Point for full title/message.
-        let ns_tx = cmd_tx.clone();
-        let ns_cats = pending_cats;
-        let ns_ctrl = ctrl_pt;
-        let ns_ctrl_loop = ns_ctrl.clone();
-        let subscribed_at = std::time::Instant::now();
-        let ns_handler = TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
-            move |_, args_opt| {
-                let Some(args) = args_opt.as_ref() else {
-                    return Ok(());
-                };
-                let Some(bytes) = read_ibuffer(args) else {
-                    return Ok(());
-                };
-                let Some(ev) = parse_notification_source(&bytes) else {
-                    return Ok(());
-                };
-                log_ancs(&format!(
-                    "EVENT id={:?} flags=0x{:02x} cat={} uid={}",
-                    ev.event_id, ev.event_flags, ev.category_id, ev.uid
-                ));
-                // Skip initial burst of old notifications iOS replays right after subscribe (keep incoming calls!).
-                if ev.category_id != 1 && subscribed_at.elapsed() < Duration::from_secs(3) {
-                    return Ok(());
+        let tx = cmd_tx.clone();
+        let stop_c = stop.clone();
+        let active_c = active_macs.clone();
+        thread::Builder::new()
+            .name(format!("qi-ancs-{:04x}", mac & 0xffff))
+            .spawn(move || {
+                run_device_ancs_session(id_str, mac, tx, stop_c);
+                if let Ok(mut s) = active_c.lock() {
+                    s.remove(&mac);
                 }
-                if is_new_incoming_event(&ev) {
-                    ns_cats.lock().unwrap().insert(ev.uid, ev.category_id);
-                    if ev.category_id == 1 {
-                        ACTIVE_CALL_UID.store(ev.uid, Ordering::Relaxed);
-                        let _ = ns_tx.send(IslandCommand::PushNotification(NotificationToast {
-                            badge_tag: "CALL".into(),
-                            app_name: "Cuộc gọi iPhone".into(),
-                            title: "Cuộc gọi đến trên iPhone".into(),
-                            body: "Đang lấy tên người gọi...".into(),
-                            url: None,
-                        }));
-                    }
-                    let cmd = build_get_notification_attributes(ev.uid);
-                    let _ = write_gatt(&ns_ctrl, &cmd);
-                }
-                Ok(())
-            },
-        );
-        let _ = notif_src.ValueChanged(&ns_handler);
-        if let Err(e) = notif_src
-            .WriteClientCharacteristicConfigurationDescriptorAsync(
-                GattClientCharacteristicConfigurationDescriptorValue::Notify,
-            )
-            .and_then(|op| op.get())
-        {
-            log_ancs(&format!("notif_src CCCD err ({e:?}): {id_str}"));
-            continue;
-        }
-
-        // Successfully subscribed! Hold session handlers alive and dispatch Answer / Decline actions.
-        log_ancs(&format!("SUBSCRIBED OK: {id_str}"));
-        let (act_tx, act_rx) = crossbeam_channel::bounded::<(u32, bool)>(8);
-        let _ = ANCS_ACTION_TX.set(act_tx);
-        ANCS_CONNECTED.store(true, Ordering::Relaxed);
-        while !stop.load(Ordering::Relaxed) {
-            if let Ok((uid, positive)) = act_rx.recv_timeout(Duration::from_secs(1)) {
-                let cmd = build_perform_action(uid, positive);
-                let ok = write_gatt(&ns_ctrl_loop, &cmd);
-                log_ancs(&format!("ACTION uid={uid} positive={positive} ok={ok}"));
-            }
-        }
-        ANCS_CONNECTED.store(false, Ordering::Relaxed);
-        return true;
+            })
+            .ok();
     }
-
-    false
 }
 
 pub fn spawn_ble_ancs_monitor(cmd_tx: Sender<IslandCommand>, stop: Arc<AtomicBool>) {
+    let (rx_tx, rx) = crossbeam_channel::bounded::<()>(4);
+    let _ = RESCAN_TX.set(rx_tx);
+    let active_macs: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(HashSet::new()));
+
     thread::Builder::new()
         .name("qi-ble-ancs".into())
         .spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             while !stop.load(Ordering::Relaxed) {
-                let connected = try_run_ancs_session(&cmd_tx, &stop);
-                let wait_secs = if connected { 5 } else { 15 };
-                for _ in 0..wait_secs {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_secs(1));
+                scan_and_spawn_ancs(&cmd_tx, &stop, &active_macs);
+                // Re-check every 10s OR immediately on WM_DEVICECHANGE so returning phones reconnect fast!
+                if rx.recv_timeout(Duration::from_secs(10)).is_ok() {
+                    thread::sleep(Duration::from_millis(800));
+                    while rx.try_recv().is_ok() {}
                 }
             }
             CoUninitialize();

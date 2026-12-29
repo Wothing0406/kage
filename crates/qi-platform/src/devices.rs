@@ -61,8 +61,19 @@ fn scan_pnp_devices() -> Vec<ConnectedDevice> {
     // DEVPKEY_Device_BatteryPercentage    = {104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2
     let ps = r#"
 $noise = 'Microsoft|Enumer|RFCOMM|Phonebook|Avrcp|Service|Adapter|Generic|DeskIn|NVIDIA Broadcast|Nahimic|Realtek|Microphone Array|Virtual|HDMI|Streaming'
-$all = Get-PnpDevice -Class Bluetooth,MEDIA,AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue |
-    Where-Object { $_.FriendlyName -and $_.FriendlyName -notmatch $noise }
+$rawAll = Get-PnpDevice -Class Bluetooth,MEDIA,AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue
+$all = $rawAll | Where-Object { $_.FriendlyName -and $_.FriendlyName -notmatch $noise }
+
+# Detect paired phones via real PnP facts: Apple VID_004C, PBAP (0x112F), or ANCS (7905F431)
+$phoneMacs = @{}
+$rawAll | Where-Object { $_.Class -eq 'Bluetooth' -and $_.InstanceId -match '7905F431' } | ForEach-Object {
+    if ($_.InstanceId -match '_([0-9A-Fa-f]{12})') { $phoneMacs[$Matches[1].ToLower()] = $true }
+}
+$phoneNames = @{}
+$rawAll | Where-Object { $_.Class -eq 'Bluetooth' -and $_.FriendlyName -match 'Phonebook Access' } | ForEach-Object {
+    $parent = $_.InstanceId
+    if ($parent -match 'VID&0001004C') { $phoneNames['__apple__'] = $true }
+}
 
 $batMap = @{}
 $batPri = @{}
@@ -70,7 +81,6 @@ $all | Where-Object { $_.Class -in 'Bluetooth','MEDIA' } | ForEach-Object {
     $b = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2' -ErrorAction SilentlyContinue).Data
     if ($null -ne $b) {
         $k = ($_.FriendlyName -replace ' (Hands-Free HF Audio|Hands-Free HF|Hands-Free AG|Hands-Free|A2DP SNK|Avrcp Transport).*$','').Trim()
-        # Prefer live Hands-Free HF/AG readings (priority 2) over cached Bluetooth parent node (priority 1)
         $pri = if ($_.FriendlyName -match 'Hands-Free') { 2 } else { 1 }
         if (-not $batPri.ContainsKey($k) -or $pri -ge $batPri[$k]) {
             $batPri[$k] = $pri
@@ -85,7 +95,15 @@ $all | Where-Object { $_.Class -eq 'Bluetooth' } | ForEach-Object {
     if ($c -eq $true) {
         $k = ($_.FriendlyName -replace ' (Hands-Free HF Audio|Hands-Free HF|Hands-Free AG|Hands-Free|A2DP SNK|Avrcp Transport).*$','').Trim()
         $bat = if ($batMap.ContainsKey($k)) { $batMap[$k] } else { '' }
-        $out += "BT|$($_.FriendlyName)|$bat"
+        $isPhone = ($_.FriendlyName -match 'iPhone|Android|Pixel|Galaxy|Xiaomi|Redmi|OPPO|vivo|Phone')
+        if (-not $isPhone -and $_.InstanceId -match '_([0-9A-Fa-f]{12})') {
+            if ($phoneMacs.ContainsKey($Matches[1].ToLower())) { $isPhone = $true }
+        }
+        if (-not $isPhone -and $rawAll | Where-Object { $_.FriendlyName -like "$k*A2DP SNK*" -and $_.InstanceId -match 'VID&0001004C' }) {
+            $isPhone = $true
+        }
+        $tag = if ($isPhone) { 'PHONE' } else { 'BT' }
+        $out += "$tag|$($_.FriendlyName)|$bat"
     }
 }
 $all | Where-Object { $_.Class -eq 'AudioEndpoint' -and $_.Status -eq 'OK' } | ForEach-Object {
@@ -94,7 +112,10 @@ $all | Where-Object { $_.Class -eq 'AudioEndpoint' -and $_.Status -eq 'OK' } | F
     $bat = if ($batMap.ContainsKey($inner)) { $batMap[$inner] } else { '' }
     $out += "AUD|$name|$bat"
 }
-$out | Sort-Object -Unique
+# Emit PHONE -> BT -> AUD so phones are never shadowed by their A2DP/Hands-Free audio endpoint!
+$out | Sort-Object -Unique | Sort-Object {
+    if ($_ -like 'PHONE|*') { 0 } elseif ($_ -like 'BT|*') { 1 } else { 2 }
+}
 "#;
     let Ok(out) = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", ps])
@@ -130,7 +151,21 @@ $out | Sort-Object -Unique
             continue;
         }
 
-        let (cat, link) = if lower.contains("lightspeed")
+        let (cat, link) = if kind == "PHONE"
+            || lower.contains("iphone")
+            || lower.contains("android")
+            || lower.contains("galaxy")
+            || lower.contains("pixel ")
+        {
+            (
+                DeviceCategory::Phone,
+                if lower.contains("iphone") || kind == "PHONE" {
+                    "iOS"
+                } else {
+                    "BT"
+                },
+            )
+        } else if lower.contains("lightspeed")
             || lower.contains("2.4")
             || lower.contains("wireless")
             || lower.contains("dongle")

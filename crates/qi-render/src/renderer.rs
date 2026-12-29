@@ -1523,6 +1523,7 @@ impl IslandRenderer {
         for (i, (name, cat, link, bat, connected)) in cards.iter().enumerate() {
             let cx = rect.left + 14.0 + i as f32 * (card_w + gap);
             let accent = match cat {
+                qi_core::DeviceCategory::Phone => [197, 138, 249],
                 qi_core::DeviceCategory::Gamepad => GOOGLE_GREEN,
                 qi_core::DeviceCategory::Headset => GOOGLE_BLUE,
                 qi_core::DeviceCategory::Wireless24 => [56, 189, 248],
@@ -1622,6 +1623,16 @@ impl IslandRenderer {
         let yy = y + bob;
 
         match cat {
+            qi_core::DeviceCategory::Phone => {
+                // Pixel smartphone body + lit screen + top notch + pulsing notification dot
+                self.fill_px(x + 4.0, yy + 1.0, 12.0, 17.0, rgba(c[0], c[1], c[2], a));
+                self.fill_px(x + 6.0, yy + 3.0, 8.0, 12.0, rgba(16, 20, 30, a));
+                self.fill_px(x + 8.0, yy + 2.0, 4.0, 1.5, rgba(16, 20, 30, a));
+                self.fill_px(x + 9.0, yy + 16.0, 2.0, 1.0, rgba(232, 240, 254, a));
+                if pulse > -0.1 {
+                    self.fill_px(x + 8.0, yy + 7.0, 4.0, 4.0, rgba(c[0], c[1], c[2], a));
+                }
+            }
             qi_core::DeviceCategory::Gamepad => {
                 self.fill_px(x + 2.0, yy + 4.0, 18.0, 10.0, rgba(44, 52, 72, a));
                 self.fill_px(x + 1.0, yy + 8.0, 4.0, 8.0, rgba(44, 52, 72, a));
