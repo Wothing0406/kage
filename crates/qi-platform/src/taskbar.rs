@@ -392,10 +392,88 @@ fn hicon_to_rgba(hicon: HICON, target: u32) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
+fn make_custom_icon(kind: &str, size: u32) -> (u32, u32, Vec<u8>) {
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    let set = |buf: &mut [u8], x: u32, y: u32, r: u8, g: u8, b: u8, a: u8| {
+        if x < size && y < size {
+            let i = ((y * size + x) * 4) as usize;
+            let af = a as f32 / 255.0;
+            buf[i] = (r as f32 * af) as u8;
+            buf[i + 1] = (g as f32 * af) as u8;
+            buf[i + 2] = (b as f32 * af) as u8;
+            buf[i + 3] = a;
+        }
+    };
+    let pad = size / 10;
+    for y in pad..(size - pad) {
+        for x in pad..(size - pad) {
+            // Rounded square dark badge
+            let corner = ((x < pad + 6 || x >= size - pad - 6) && (y < pad + 6 || y >= size - pad - 6))
+                && ((x as i32 - (if x < size / 2 { (pad + 6) as i32 } else { (size - pad - 7) as i32 })).pow(2)
+                    + (y as i32 - (if y < size / 2 { (pad + 6) as i32 } else { (size - pad - 7) as i32 })).pow(2) > 36);
+            if corner {
+                continue;
+            }
+            let border = x == pad || x == size - pad - 1 || y == pad || y == size - pad - 1;
+            if kind == "term" {
+                if border {
+                    set(&mut out, x, y, 66, 133, 244, 245);
+                } else {
+                    set(&mut out, x, y, 18, 22, 34, 250);
+                }
+            } else {
+                // Settings crisp blue-slate icon
+                if border {
+                    set(&mut out, x, y, 138, 180, 248, 245);
+                } else {
+                    set(&mut out, x, y, 30, 42, 66, 250);
+                }
+            }
+        }
+    }
+    if kind == "term" {
+        // Green `>_` prompt glyph
+        let cx = size / 4;
+        let cy = size / 2;
+        for d in 0..(size / 5) {
+            for t in 0..3u32 {
+                set(&mut out, cx + d, cy.saturating_sub(size / 8) + d + t, 52, 168, 83, 255);
+                set(&mut out, cx + d, cy + size / 8 - d.min(size / 8) + t, 52, 168, 83, 255);
+            }
+        }
+        for x in (size / 2)..(size * 3 / 4) {
+            for t in 0..3u32 {
+                set(&mut out, x, cy + size / 8 + t, 232, 234, 237, 255);
+            }
+        }
+    } else {
+        // Crisp Google-Blue ring gear center for Settings
+        let c = size as i32 / 2;
+        let r_out = (size as i32 / 4).pow(2);
+        let r_in = (size as i32 / 8).pow(2);
+        for y in 0..size as i32 {
+            for x in 0..size as i32 {
+                let d = (x - c).pow(2) + (y - c).pow(2);
+                if d <= r_out && d >= r_in {
+                    set(&mut out, x as u32, y as u32, 138, 180, 248, 255);
+                }
+            }
+        }
+    }
+    (size, size, out)
+}
+
 /// Extracts a crisp premultiplied RGBA icon for any executable path (used for pinned closed apps).
 pub fn icon_for_exe(exe: &str, target: u32) -> Option<(u32, u32, Vec<u8>)> {
     if exe.is_empty() {
         return None;
+    }
+    let low = exe.to_lowercase();
+    if low.ends_with("\\wt.exe") || low.ends_with("\\windowsterminal.exe") {
+        return Some(make_custom_icon("term", target));
+    }
+    if low.ends_with("\\applicationframehost.exe") || low.ends_with("\\systemsettings.exe") {
+        return Some(make_custom_icon("settings", target));
     }
     unsafe {
         let wide: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
@@ -417,6 +495,13 @@ pub fn icon_for_exe(exe: &str, target: u32) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 fn fetch_window_icon(h: HWND, exe: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let low = exe.to_lowercase();
+    if low.ends_with("\\wt.exe") || low.ends_with("\\windowsterminal.exe") {
+        return Some(make_custom_icon("term", 48));
+    }
+    if low.ends_with("\\applicationframehost.exe") || low.ends_with("\\systemsettings.exe") {
+        return Some(make_custom_icon("settings", 48));
+    }
     unsafe {
         // 1) WM_GETICON (BIG -> SMALL2 -> SMALL) at crisp 48x48 for macOS Dock magnification
         for kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
@@ -570,6 +655,40 @@ pub fn list_wifi_networks() -> Vec<String> {
     }
     nets.truncate(6);
     nets
+}
+
+/// Lists paired Bluetooth devices and their live connection state for the inline Control Center panel.
+pub fn list_bt_devices_quick() -> Vec<(String, bool)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let ps = r#"
+Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue |
+    Where-Object { $_.FriendlyName -and $_.FriendlyName -notmatch 'Microsoft|Enumer|RFCOMM|Phonebook|Avrcp|Service|Adapter|Generic' } |
+    ForEach-Object {
+        $c = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15' -ErrorAction SilentlyContinue).Data
+        $n = ($_.FriendlyName -replace '[^\x20-\x7E\u00C0-\u024F\u1E00-\u1EFF]', '').Trim()
+        if ($n.Length -ge 2) { "$n|$(if($c -eq $true){'1'}else{'0'})" }
+    } | Sort-Object -Unique
+"#;
+    let Ok(out) = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    let mut list = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some((name, flag)) = line.trim().rsplit_once('|') {
+            let n = name.trim();
+            if !n.is_empty() {
+                list.push((n.to_string(), flag == "1"));
+            }
+        }
+    }
+    list.sort_by_key(|(_, c)| !*c);
+    list.truncate(6);
+    list
 }
 
 /// Connects directly to a saved Wi-Fi SSID via `netsh wlan connect`.

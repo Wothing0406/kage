@@ -40,8 +40,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
-const DOCK_W: u32 = 960;
-const DOCK_H: u32 = 108;
+const DOCK_W: u32 = 1120;
+const DOCK_H: u32 = 126;
 const MA_NOACTIVATE: isize = 3;
 
 #[derive(Clone)]
@@ -343,10 +343,10 @@ pub fn tick_dock(dt: f32, hide_fullscreen: bool) -> bool {
                 dirty = true;
             }
 
-            let base_slot = 44.0;
+            let base_slot = 54.0;
             let count = st.entries.len().max(1);
-            let left_w = 148.0;
-            let right_w = 144.0;
+            let left_w = 166.0;
+            let right_w = 168.0;
             let panel_w =
                 (left_w + count as f32 * base_slot + right_w + 18.0).min(DOCK_W as f32 - 20.0);
             let px = (DOCK_W as f32 - panel_w) * 0.5;
@@ -481,14 +481,14 @@ impl DockState {
             return;
         }
 
-        let base_slot = 44.0;
+        let base_slot = 54.0;
         let count = self.entries.len().max(1);
-        let left_w = 148.0;
-        let right_w = 144.0;
-        let panel_w = (left_w + count as f32 * base_slot + right_w + 18.0).min(w - 20.0);
-        let panel_h = 54.0;
+        let left_w = 166.0;
+        let right_w = 168.0;
+        let panel_w = (left_w + count as f32 * base_slot + right_w + 22.0).min(w - 20.0);
+        let panel_h = 64.0;
         let px = (w - panel_w) * 0.5;
-        let py = h - 7.0 - panel_h * self.reveal;
+        let py = h - 8.0 - panel_h * self.reveal;
 
         fill_rr(
             &mut pix,
@@ -529,52 +529,52 @@ impl DockState {
 
         // LEFT: Start + Search + divider
         let sx = px + 14.0;
-        let sy = py + 11.0;
+        let sy = py + 13.0;
         let start_hov = self.hover_special == Some(0);
         fill_rr(
             &mut pix,
             sx,
             sy,
-            32.0,
-            32.0,
-            9.0,
+            38.0,
+            38.0,
+            11.0,
             rgba(
                 if start_hov { 60 } else { 30 },
                 if start_hov { 80 } else { 38 },
                 if start_hov { 120 } else { 58 },
-                (190.0 * self.reveal) as u8,
+                (195.0 * self.reveal) as u8,
             ),
         );
-        let sq = 6.0;
-        let sp = 2.0;
+        let sq = 7.5;
+        let sp = 2.5;
         let cols = [GOOGLE_BLUE, GOOGLE_GREEN, GOOGLE_YELLOW, GOOGLE_RED];
         for r in 0..2 {
             for c in 0..2 {
                 let col = cols[r * 2 + c];
                 fill_rr(
                     &mut pix,
-                    sx + 9.0 + c as f32 * (sq + sp),
-                    sy + 9.0 + r as f32 * (sq + sp),
+                    sx + 10.0 + c as f32 * (sq + sp),
+                    sy + 10.0 + r as f32 * (sq + sp),
                     sq,
                     sq,
-                    1.5,
+                    1.8,
                     rgba(col[0], col[1], col[2], (245.0 * self.reveal) as u8),
                 );
             }
         }
         self.hit_boxes
-            .push((sx, py, sx + 32.0, py + panel_h, DockTarget::Start));
+            .push((sx, py, sx + 38.0, py + panel_h, DockTarget::Start));
 
-        let qx = sx + 38.0;
-        let qw = 88.0;
+        let qx = sx + 44.0;
+        let qw = 100.0;
         let srch_hov = self.hover_special == Some(1);
         fill_rr(
             &mut pix,
             qx,
             sy,
             qw,
-            32.0,
-            11.0,
+            38.0,
+            12.0,
             rgba(
                 if srch_hov { 46 } else { 26 },
                 if srch_hov { 60 } else { 32 },
@@ -587,24 +587,24 @@ impl DockState {
             qx + 0.5,
             sy + 0.5,
             qw - 1.0,
-            31.0,
-            11.0,
-            rgba(160, 185, 230, if srch_hov { 140 } else { 65 }),
+            37.0,
+            12.0,
+            rgba(160, 185, 230, if srch_hov { 145 } else { 70 }),
         );
         stroke_rr(
             &mut pix,
-            qx + 10.0,
-            sy + 10.0,
-            9.0,
-            9.0,
-            4.5,
+            qx + 12.0,
+            sy + 13.0,
+            10.0,
+            10.0,
+            5.0,
             rgba(ON_SURFACE_VAR[0], ON_SURFACE_VAR[1], ON_SURFACE_VAR[2], (235.0 * self.reveal) as u8),
         );
         fill_rr(
             &mut pix,
-            qx + 18.0,
-            sy + 18.0,
-            5.0,
+            qx + 21.0,
+            sy + 22.0,
+            5.5,
             2.0,
             1.0,
             rgba(ON_SURFACE_VAR[0], ON_SURFACE_VAR[1], ON_SURFACE_VAR[2], (235.0 * self.reveal) as u8),
@@ -613,10 +613,10 @@ impl DockState {
             &mut pix.as_mut(),
             &self.fonts.ui_regular,
             "Tìm app...",
-            11.5,
-            qx + 27.0,
-            sy + 16.0,
-            qw - 32.0,
+            13.0,
+            qx + 31.0,
+            sy + 19.0,
+            qw - 36.0,
             TextAlign::Left,
             if srch_hov { ON_SURFACE } else { ON_SURFACE_VAR },
             self.reveal,
@@ -654,8 +654,8 @@ impl DockState {
             }
 
             let scale_f = *self.scales.get(i).unwrap_or(&1.0);
-            let icon_sz = (30.0 * scale_f).min(48.0);
-            let lift = (scale_f - 1.0) * 26.0;
+            let icon_sz = (36.0 * scale_f).min(56.0);
+            let lift = (scale_f - 1.0) * 28.0;
             let icx = ix + (base_slot - icon_sz) * 0.5;
             let icy = py + (panel_h - icon_sz) * 0.5 - 2.0 - lift;
 

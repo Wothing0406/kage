@@ -39,6 +39,7 @@ const MA_NOACTIVATE: isize = 3;
 #[derive(Clone)]
 enum PanelAction {
     ToggleWifiList,
+    ToggleBtList,
     ConnectWifi(String),
     BluetoothSettings,
     QuickSettingsWinA,
@@ -53,7 +54,9 @@ struct PanelState {
     fonts: FontPack,
     open: bool,
     show_wifi_list: bool,
+    show_bt_list: bool,
     wifi_networks: Vec<String>,
+    bt_devices: Vec<(String, bool)>,
     dragging_vol: bool,
     dragging_bri: bool,
     vol_pct: u8,
@@ -172,7 +175,9 @@ fn create_panel() -> Option<PanelState> {
             fonts: FontPack::load_windows_fonts(),
             open: false,
             show_wifi_list: false,
+            show_bt_list: false,
             wifi_networks: Vec::new(),
+            bt_devices: Vec::new(),
             dragging_vol: false,
             dragging_bri: false,
             vol_pct: 50,
@@ -311,17 +316,24 @@ impl PanelState {
         };
         fill_rr(&mut pix, 18.0, 18.0, c3, 52.0, 12.0, rgba(if wifi_on || self.show_wifi_list { 24 } else { 24 }, if wifi_on || self.show_wifi_list { 54 } else { 30 }, if wifi_on || self.show_wifi_list { 104 } else { 44 }, 215));
         stroke_rr(&mut pix, 18.5, 18.5, c3 - 1.0, 51.0, 12.0, rgba(if wifi_on { GOOGLE_BLUE[0] } else { OUTLINE_VARIANT[0] }, if wifi_on { GOOGLE_BLUE[1] } else { OUTLINE_VARIANT[1] }, if wifi_on { GOOGLE_BLUE[2] } else { OUTLINE_VARIANT[2] }, 225));
-        draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, "Wi-Fi ▾", 13.5, 28.0, 34.0, c3 - 16.0, TextAlign::Left, ON_SURFACE, 1.0);
-        draw_text(&mut pix.as_mut(), &self.fonts.ui_regular, wifi_sub, 10.8, 28.0, 54.0, c3 - 16.0, TextAlign::Left, PRIMARY_M3, 1.0);
+        draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, "Wi-Fi", 14.0, 28.0, 34.0, c3 - 16.0, TextAlign::Left, ON_SURFACE, 1.0);
+        draw_text(&mut pix.as_mut(), &self.fonts.ui_regular, wifi_sub, 11.2, 28.0, 54.0, c3 - 16.0, TextAlign::Left, PRIMARY_M3, 1.0);
         self.btns.push((18.0, 18.0, 18.0 + c3, 70.0, PanelAction::ToggleWifiList));
 
         let bx = 18.0 + c3 + gap;
         let ancs_on = qi_platform::ble_ancs::is_ancs_connected();
-        fill_rr(&mut pix, bx, 18.0, c3, 52.0, 12.0, rgba(if ancs_on { 20 } else { 24 }, if ancs_on { 60 } else { 30 }, if ancs_on { 42 } else { 44 }, 215));
+        let bt_sub = if self.show_bt_list {
+            "Đóng DS"
+        } else if ancs_on {
+            "iPhone OK"
+        } else {
+            "Xem thiết bị"
+        };
+        fill_rr(&mut pix, bx, 18.0, c3, 52.0, 12.0, rgba(if ancs_on || self.show_bt_list { 20 } else { 24 }, if ancs_on || self.show_bt_list { 60 } else { 30 }, if ancs_on || self.show_bt_list { 42 } else { 44 }, 215));
         stroke_rr(&mut pix, bx + 0.5, 18.5, c3 - 1.0, 51.0, 12.0, rgba(if ancs_on { GOOGLE_GREEN[0] } else { OUTLINE_VARIANT[0] }, if ancs_on { GOOGLE_GREEN[1] } else { OUTLINE_VARIANT[1] }, if ancs_on { GOOGLE_GREEN[2] } else { OUTLINE_VARIANT[2] }, 225));
-        draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, "Bluetooth", 13.5, bx + 10.0, 34.0, c3 - 16.0, TextAlign::Left, ON_SURFACE, 1.0);
-        draw_text(&mut pix.as_mut(), &self.fonts.ui_regular, if ancs_on { "iPhone OK" } else { "Thiết bị BT" }, 10.8, bx + 10.0, 54.0, c3 - 16.0, TextAlign::Left, if ancs_on { GOOGLE_GREEN } else { ON_SURFACE_VAR }, 1.0);
-        self.btns.push((bx, 18.0, bx + c3, 70.0, PanelAction::BluetoothSettings));
+        draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, "Bluetooth", 14.0, bx + 10.0, 34.0, c3 - 16.0, TextAlign::Left, ON_SURFACE, 1.0);
+        draw_text(&mut pix.as_mut(), &self.fonts.ui_regular, bt_sub, 11.2, bx + 10.0, 54.0, c3 - 16.0, TextAlign::Left, if ancs_on { GOOGLE_GREEN } else { ON_SURFACE_VAR }, 1.0);
+        self.btns.push((bx, 18.0, bx + c3, 70.0, PanelAction::ToggleBtList));
 
         let ax = bx + c3 + gap;
         fill_rr(&mut pix, ax, 18.0, c3, 52.0, 12.0, rgba(24, 30, 44, 215));
@@ -332,22 +344,40 @@ impl PanelState {
 
         let mut content_y = 82.0;
 
-        // If Wi-Fi card is expanded -> show REAL inline nearby networks right here!
+        // Inline Wi-Fi networks OR inline Bluetooth devices right inside the panel!
         if self.show_wifi_list {
-            fill_rr(&mut pix, 18.0, content_y, w - 36.0, 198.0, 12.0, rgba(16, 22, 36, 220));
-            draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, "Mạng Wi-Fi quanh đây (bấm để kết nối):", 12.0, 30.0, content_y + 16.0, w - 60.0, TextAlign::Left, PRIMARY_M3, 1.0);
+            fill_rr(&mut pix, 18.0, content_y, w - 36.0, 326.0, 12.0, rgba(16, 22, 36, 224));
+            draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, "Mạng Wi-Fi quanh đây:", 13.5, 30.0, content_y + 20.0, w - 60.0, TextAlign::Left, PRIMARY_M3, 1.0);
             if self.wifi_networks.is_empty() {
-                draw_text(&mut pix.as_mut(), &self.fonts.ui_regular, "Không tìm thấy mạng Wi-Fi nào", 12.5, 18.0, content_y + 98.0, w - 36.0, TextAlign::Center, ON_SURFACE_VAR, 1.0);
+                draw_text(&mut pix.as_mut(), &self.fonts.ui_regular, "Không tìm thấy mạng Wi-Fi nào", 13.5, 18.0, content_y + 130.0, w - 36.0, TextAlign::Center, ON_SURFACE_VAR, 1.0);
             } else {
-                for (i, ssid) in self.wifi_networks.iter().take(5).enumerate() {
-                    let ry = content_y + 32.0 + i as f32 * 31.0;
+                for (i, ssid) in self.wifi_networks.iter().take(6).enumerate() {
+                    let ry = content_y + 40.0 + i as f32 * 40.0;
                     let is_cur = self.wifi_ssid.as_deref() == Some(ssid.as_str());
-                    fill_rr(&mut pix, 26.0, ry, w - 52.0, 27.0, 8.0, rgba(if is_cur { 24 } else { 26 }, if is_cur { 58 } else { 32 }, if is_cur { 104 } else { 48 }, 235));
-                    draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, ssid, 12.5, 36.0, ry + 13.5, w - 120.0, TextAlign::Left, if is_cur { [255, 255, 255] } else { ON_SURFACE }, 1.0);
-                    draw_text(&mut pix.as_mut(), &self.fonts.ui_regular, if is_cur { "Đã nối" } else { "Kết nối" }, 10.8, w - 102.0, ry + 13.5, 68.0, TextAlign::Right, if is_cur { GOOGLE_GREEN } else { PRIMARY_M3 }, 1.0);
-                    self.btns.push((26.0, ry, w - 26.0, ry + 27.0, PanelAction::ConnectWifi(ssid.clone())));
+                    fill_rr(&mut pix, 26.0, ry, w - 52.0, 34.0, 9.0, rgba(if is_cur { 24 } else { 26 }, if is_cur { 58 } else { 32 }, if is_cur { 104 } else { 48 }, 235));
+                    draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, ssid, 13.5, 38.0, ry + 17.0, w - 130.0, TextAlign::Left, if is_cur { [255, 255, 255] } else { ON_SURFACE }, 1.0);
+                    draw_text(&mut pix.as_mut(), &self.fonts.ui_regular, if is_cur { "Đã nối" } else { "Kết nối" }, 11.8, w - 108.0, ry + 17.0, 74.0, TextAlign::Right, if is_cur { GOOGLE_GREEN } else { PRIMARY_M3 }, 1.0);
+                    self.btns.push((26.0, ry, w - 26.0, ry + 34.0, PanelAction::ConnectWifi(ssid.clone())));
                 }
             }
+        } else if self.show_bt_list {
+            fill_rr(&mut pix, 18.0, content_y, w - 36.0, 326.0, 12.0, rgba(16, 22, 36, 224));
+            draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, "Thiết bị Bluetooth đã ghép đôi:", 13.5, 30.0, content_y + 20.0, w - 60.0, TextAlign::Left, GOOGLE_GREEN, 1.0);
+            if self.bt_devices.is_empty() {
+                draw_text(&mut pix.as_mut(), &self.fonts.ui_regular, "Chưa thấy thiết bị Bluetooth nào", 13.5, 18.0, content_y + 130.0, w - 36.0, TextAlign::Center, ON_SURFACE_VAR, 1.0);
+            } else {
+                for (i, (name, connected)) in self.bt_devices.iter().take(6).enumerate() {
+                    let ry = content_y + 40.0 + i as f32 * 40.0;
+                    fill_rr(&mut pix, 26.0, ry, w - 52.0, 34.0, 9.0, rgba(if *connected { 20 } else { 26 }, if *connected { 56 } else { 32 }, if *connected { 40 } else { 48 }, 235));
+                    draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, name, 13.5, 38.0, ry + 17.0, w - 134.0, TextAlign::Left, if *connected { [255, 255, 255] } else { ON_SURFACE }, 1.0);
+                    draw_text(&mut pix.as_mut(), &self.fonts.ui_regular, if *connected { "Đã nối" } else { "Ngắt" }, 11.8, w - 108.0, ry + 17.0, 74.0, TextAlign::Right, if *connected { GOOGLE_GREEN } else { ON_SURFACE_VAR }, 1.0);
+                    self.btns.push((26.0, ry, w - 26.0, ry + 34.0, PanelAction::BluetoothSettings));
+                }
+            }
+            let bt_btn_y = content_y + 286.0;
+            fill_rr(&mut pix, 26.0, bt_btn_y, w - 52.0, 30.0, 8.0, rgba(SURFACE_HIGH[0], SURFACE_HIGH[1], SURFACE_HIGH[2], 235));
+            draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, "Quản lý ghép đôi Bluetooth (Windows)", 12.0, 26.0, bt_btn_y + 15.0, w - 52.0, TextAlign::Center, PRIMARY_M3, 1.0);
+            self.btns.push((26.0, bt_btn_y, w - 26.0, bt_btn_y + 30.0, PanelAction::BluetoothSettings));
         } else {
             // --- VOLUME SLIDER ---
             fill_rr(&mut pix, 18.0, content_y, w - 36.0, 48.0, 12.0, rgba(22, 28, 42, 215));
@@ -515,7 +545,7 @@ unsafe extern "system" fn panel_wnd_proc(
             let mut close = false;
             PANEL.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
-                    if !st.show_wifi_list {
+                    if !st.show_wifi_list && !st.show_bt_list {
                         let (vl, vt, vr, vb) = st.vol_rect;
                         if x >= vl && x <= vr && y >= vt && y <= vb {
                             st.dragging_vol = true;
@@ -539,7 +569,16 @@ unsafe extern "system" fn panel_wnd_proc(
                             PanelAction::ToggleWifiList => {
                                 st.show_wifi_list = !st.show_wifi_list;
                                 if st.show_wifi_list {
+                                    st.show_bt_list = false;
                                     st.wifi_networks = qi_platform::taskbar::list_wifi_networks();
+                                }
+                                st.render();
+                            }
+                            PanelAction::ToggleBtList => {
+                                st.show_bt_list = !st.show_bt_list;
+                                if st.show_bt_list {
+                                    st.show_wifi_list = false;
+                                    st.bt_devices = qi_platform::taskbar::list_bt_devices_quick();
                                 }
                                 st.render();
                             }
