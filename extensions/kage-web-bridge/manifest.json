@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "KageNeko Web Bridge",
+  "version": "1.0.0",
+  "description": "Chuyển thông báo web (kèm URL gốc) và video YouTube đang xem về đảo động KageNeko (127.0.0.1:47821).",
+  "permissions": ["tabs", "activeTab"],
+  "host_permissions": ["http://127.0.0.1:47821/*", "https://www.youtube.com/*", "https://music.youtube.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+/target
+**/*.rs.bk
+*.pdb
+*.log
+*.zip
+*.tmp
+.env
+.env.*
+config.json
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

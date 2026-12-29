@@ -1,0 +1,16 @@
+[package]
+name = "qi-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+qi-core = { path = "../qi-core" }
+gif.workspace = true
+tiny-skia.workspace = true
+ab_glyph.workspace = true
+qrcode = { version = "0.14", default-features = false }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }
