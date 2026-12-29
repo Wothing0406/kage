@@ -19,6 +19,7 @@ use std::thread;
 use std::time::Duration;
 
 use windows::core::GUID;
+use windows::Devices::Bluetooth::BluetoothLEDevice;
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristic, GattClientCharacteristicConfigurationDescriptorValue, GattDeviceService,
     GattValueChangedEventArgs, GattWriteOption,
@@ -244,11 +245,20 @@ fn write_gatt(ch: &GattCharacteristic, bytes: &[u8]) -> bool {
 }
 
 fn find_char(service: &GattDeviceService, target: GUID) -> Option<GattCharacteristic> {
-    let res = service.GetCharacteristicsForUuidAsync(target).ok()?.get().ok()?;
+    let res = match service.GetCharacteristicsForUuidAsync(target).and_then(|op| op.get()) {
+        Ok(r) => r,
+        Err(e) => {
+            log_ancs(&format!("GetCharacteristicsForUuid({target:?}) err: {e:?}"));
+            return None;
+        }
+    };
+    let status = res.Status().ok();
     let chars = res.Characteristics().ok()?;
-    if chars.Size().ok()? > 0 {
+    let n = chars.Size().ok()?;
+    if n > 0 {
         chars.GetAt(0).ok()
     } else {
+        log_ancs(&format!("char {target:?} empty (status={status:?})"));
         None
     }
 }
@@ -268,6 +278,51 @@ fn log_ancs(msg: &str) {
             use std::io::Write;
             f.write_all(line.as_bytes())
         });
+}
+
+/// Extracts a 48-bit Bluetooth MAC address from a Windows `BTHLEDevice` instance ID,
+/// e.g. `\\?\BTHLEDevice#{7905f431-...}_65b16600ad04#...` -> `Some(0x65b16600ad04)`.
+pub fn extract_bt_addr_from_id(id: &str) -> Option<u64> {
+    let after_underscore = id.split('_').nth(1)?;
+    let hex12 = after_underscore.split('#').next()?;
+    if hex12.len() == 12 && hex12.chars().all(|c| c.is_ascii_hexdigit()) {
+        u64::from_str_radix(hex12, 16).ok()
+    } else {
+        None
+    }
+}
+
+fn open_ancs_service(id: &windows::core::HSTRING, id_str: &str) -> Option<GattDeviceService> {
+    match GattDeviceService::FromIdAsync(id).and_then(|op| op.get()) {
+        Ok(s) => return Some(s),
+        Err(e) => {
+            log_ancs(&format!("FromId err ({e:?}): {id_str}"));
+        }
+    }
+    // Fallback: open via BluetoothLEDevice::FromBluetoothAddressAsync -> GetGattServicesForUuidAsync
+    let addr = extract_bt_addr_from_id(id_str)?;
+    let dev = match BluetoothLEDevice::FromBluetoothAddressAsync(addr).and_then(|op| op.get()) {
+        Ok(d) => d,
+        Err(e) => {
+            log_ancs(&format!("FromBluetoothAddress(0x{addr:012x}) err: {e:?}"));
+            return None;
+        }
+    };
+    let svcs = match dev.GetGattServicesForUuidAsync(ANCS_SERVICE_UUID).and_then(|op| op.get()) {
+        Ok(r) => r,
+        Err(e) => {
+            log_ancs(&format!("GetGattServicesForUuid err: {e:?}"));
+            return None;
+        }
+    };
+    let list = svcs.Services().ok()?;
+    if list.Size().ok()? > 0 {
+        log_ancs(&format!("Opened ANCS via FromBluetoothAddress(0x{addr:012x})!"));
+        list.GetAt(0).ok()
+    } else {
+        log_ancs(&format!("FromBluetoothAddress(0x{addr:012x}) returned 0 ANCS services"));
+        None
+    }
 }
 
 fn try_run_ancs_session(cmd_tx: &Sender<IslandCommand>, stop: &Arc<AtomicBool>) -> bool {
@@ -292,12 +347,8 @@ fn try_run_ancs_session(cmd_tx: &Sender<IslandCommand>, stop: &Arc<AtomicBool>) 
         let Ok(info) = devs.GetAt(i) else { continue };
         let Ok(id) = info.Id() else { continue };
         let id_str = id.to_string_lossy();
-        let service = match GattDeviceService::FromIdAsync(&id).and_then(|op| op.get()) {
-            Ok(s) => s,
-            Err(e) => {
-                log_ancs(&format!("FromId err ({e:?}): {id_str}"));
-                continue;
-            }
+        let Some(service) = open_ancs_service(&id, &id_str) else {
+            continue;
         };
         let (Some(notif_src), Some(ctrl_pt), Some(data_src)) = (
             find_char(&service, ANCS_NOTIF_SOURCE_UUID),
@@ -531,5 +582,12 @@ mod tests {
             uid: 12,
         };
         assert!(is_new_incoming_event(&fresh_ev));
+    }
+
+    #[test]
+    fn extracts_bt_mac_from_pnp_instance_id() {
+        let id = r"\\?\BTHLEDevice#{7905f431-b5ce-4e99-a40f-4b1e122d00d0}_65b16600ad04#a&abd370d&0&0023#{6e3bb679-4372-40c8-9eaa-4509df260cd8}";
+        assert_eq!(extract_bt_addr_from_id(id), Some(0x65b16600ad04));
+        assert_eq!(extract_bt_addr_from_id("no-mac-here"), None);
     }
 }
