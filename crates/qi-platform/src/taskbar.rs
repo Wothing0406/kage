@@ -543,6 +543,79 @@ pub fn read_wifi_ssid() -> Option<String> {
     if connected { ssid } else { None }
 }
 
+/// Lists nearby Wi-Fi networks via `netsh wlan show networks` (no Settings redirect needed!).
+pub fn list_wifi_networks() -> Vec<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(out) = std::process::Command::new("netsh")
+        .args(["wlan", "show", "networks"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut nets = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        let low = t.to_ascii_lowercase();
+        if low.starts_with("ssid ") && !low.starts_with("bssid") {
+            if let Some((_, v)) = t.split_once(':') {
+                let name = v.trim();
+                if !name.is_empty() && !nets.iter().any(|x: &String| x == name) {
+                    nets.push(name.to_string());
+                }
+            }
+        }
+    }
+    nets.truncate(6);
+    nets
+}
+
+/// Connects directly to a saved Wi-Fi SSID via `netsh wlan connect`.
+pub fn connect_wifi(ssid: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let arg = format!("name={ssid}");
+    std::process::Command::new("netsh")
+        .args(["wlan", "connect", &arg])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Reads laptop internal display brightness (`0..=100`) via WMI.
+pub fn get_brightness() -> Option<u8> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1).CurrentBrightness",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse::<u8>().ok()
+}
+
+/// Sets laptop internal display brightness (`0..=100`) directly via WMI.
+pub fn set_brightness(pct: u8) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let val = pct.clamp(5, 100);
+    let cmd = format!(
+        "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1) | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=1;Brightness={val}}} | Out-Null"
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
 /// Reads instant laptop battery percent and charging state via Win32 `GetSystemPowerStatus`.
 pub fn read_battery_status() -> Option<(u8, bool)> {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};

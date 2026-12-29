@@ -98,7 +98,7 @@ thread_local! {
 }
 
 const WIN_W: i32 = 680;
-const WIN_H: i32 = 680;
+const WIN_H: i32 = 740;
 
 pub fn open_or_focus_settings(cfg: AppConfig, on_event: impl FnMut(SettingsEvent) + 'static) {
     SETTINGS_WIN.with(|cell| {
