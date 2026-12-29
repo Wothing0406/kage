@@ -33,7 +33,6 @@ pub enum HitAction {
     OpenMediaApp,
     OpenVideoMini,
     CloseVideoMini,
-    OpenLocalSend,
     ServerOpenSsh,
     ServerOpenConfig,
     ServerLogs(usize),

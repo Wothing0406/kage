@@ -9,7 +9,7 @@ use qi_core::{
     PeripheralKind,
 };
 use qi_platform::{
-    iphone, media, server, shelf, sound, sound::Sfx, video, MediaAction, PlatformMonitors,
+    media, server, shelf, sound, sound::Sfx, MediaAction, PlatformMonitors,
 };
 use qi_render::{HitAction, IslandRenderer};
 use settings_ui::{open_or_focus_settings, SettingsEvent};
@@ -670,11 +670,6 @@ unsafe extern "system" fn island_wnd_proc(
                             HitAction::CloseVideoMini => {
                                 sound::play(Sfx::Click);
                                 app.coordinator.handle(IslandCommand::SetVideoMode(false));
-                                video::close_mini_video();
-                            }
-                            HitAction::OpenLocalSend => {
-                                sound::play(Sfx::Click);
-                                let _ = iphone::open_localsend();
                             }
                             HitAction::ServerOpenSsh => {
                                 sound::play(Sfx::Click);
