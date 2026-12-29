@@ -514,6 +514,48 @@ pub fn list_taskbar_windows(max_count: usize) -> Vec<TaskWindow> {
     ctx.out
 }
 
+/// Reads active Wi-Fi SSID (or None if disconnected / Ethernet).
+pub fn read_wifi_ssid() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("netsh")
+        .args(["wlan", "show", "interfaces"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut connected = false;
+    let mut ssid = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("state") && lower.contains("connected") && !lower.contains("disconnected") {
+            connected = true;
+        } else if lower.starts_with("ssid") && !lower.starts_with("bssid") {
+            if let Some((_, v)) = trimmed.split_once(':') {
+                let s = v.trim();
+                if !s.is_empty() {
+                    ssid = Some(s.to_string());
+                }
+            }
+        }
+    }
+    if connected { ssid } else { None }
+}
+
+/// Reads instant laptop battery percent and charging state via Win32 `GetSystemPowerStatus`.
+pub fn read_battery_status() -> Option<(u8, bool)> {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut sps = SYSTEM_POWER_STATUS::default();
+    unsafe {
+        if GetSystemPowerStatus(&mut sps).is_ok() && sps.BatteryLifePercent <= 100 {
+            Some((sps.BatteryLifePercent, sps.ACLineStatus == 1))
+        } else {
+            None
+        }
+    }
+}
+
 /// Switches to (restores if minimized) or minimizes a window when clicked on Kage Dock.
 pub fn toggle_focus_window(hwnd_raw: isize) {
     let h = HWND(hwnd_raw as *mut c_void);

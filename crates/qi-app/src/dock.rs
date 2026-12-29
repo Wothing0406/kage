@@ -345,8 +345,8 @@ pub fn tick_dock(dt: f32, hide_fullscreen: bool) -> bool {
 
             let base_slot = 44.0;
             let count = st.entries.len().max(1);
-            let left_w = 92.0;
-            let right_w = 136.0;
+            let left_w = 148.0;
+            let right_w = 144.0;
             let panel_w =
                 (left_w + count as f32 * base_slot + right_w + 18.0).min(DOCK_W as f32 - 20.0);
             let px = (DOCK_W as f32 - panel_w) * 0.5;
@@ -483,8 +483,8 @@ impl DockState {
 
         let base_slot = 44.0;
         let count = self.entries.len().max(1);
-        let left_w = 92.0;
-        let right_w = 136.0;
+        let left_w = 148.0;
+        let right_w = 144.0;
         let panel_w = (left_w + count as f32 * base_slot + right_w + 18.0).min(w - 20.0);
         let panel_h = 54.0;
         let px = (w - panel_w) * 0.5;
@@ -566,41 +566,63 @@ impl DockState {
             .push((sx, py, sx + 32.0, py + panel_h, DockTarget::Start));
 
         let qx = sx + 38.0;
+        let qw = 88.0;
         let srch_hov = self.hover_special == Some(1);
         fill_rr(
             &mut pix,
             qx,
             sy,
+            qw,
             32.0,
-            32.0,
-            9.0,
+            11.0,
             rgba(
-                if srch_hov { 60 } else { 28 },
-                if srch_hov { 80 } else { 36 },
-                if srch_hov { 120 } else { 54 },
-                (170.0 * self.reveal) as u8,
+                if srch_hov { 46 } else { 26 },
+                if srch_hov { 60 } else { 32 },
+                if srch_hov { 88 } else { 48 },
+                (195.0 * self.reveal) as u8,
             ),
         );
         stroke_rr(
             &mut pix,
-            qx + 9.0,
-            sy + 9.0,
-            10.0,
-            10.0,
-            5.0,
-            rgba(ON_SURFACE[0], ON_SURFACE[1], ON_SURFACE[2], (235.0 * self.reveal) as u8),
+            qx + 0.5,
+            sy + 0.5,
+            qw - 1.0,
+            31.0,
+            11.0,
+            rgba(160, 185, 230, if srch_hov { 140 } else { 65 }),
+        );
+        stroke_rr(
+            &mut pix,
+            qx + 10.0,
+            sy + 10.0,
+            9.0,
+            9.0,
+            4.5,
+            rgba(ON_SURFACE_VAR[0], ON_SURFACE_VAR[1], ON_SURFACE_VAR[2], (235.0 * self.reveal) as u8),
         );
         fill_rr(
             &mut pix,
             qx + 18.0,
             sy + 18.0,
-            6.0,
+            5.0,
             2.0,
             1.0,
-            rgba(ON_SURFACE[0], ON_SURFACE[1], ON_SURFACE[2], (235.0 * self.reveal) as u8),
+            rgba(ON_SURFACE_VAR[0], ON_SURFACE_VAR[1], ON_SURFACE_VAR[2], (235.0 * self.reveal) as u8),
+        );
+        draw_text(
+            &mut pix.as_mut(),
+            &self.fonts.ui_regular,
+            "Tìm app...",
+            11.5,
+            qx + 27.0,
+            sy + 16.0,
+            qw - 32.0,
+            TextAlign::Left,
+            if srch_hov { ON_SURFACE } else { ON_SURFACE_VAR },
+            self.reveal,
         );
         self.hit_boxes
-            .push((qx, py, qx + 32.0, py + panel_h, DockTarget::Search));
+            .push((qx, py, qx + qw, py + panel_h, DockTarget::Search));
 
         fill_rr(
             &mut pix,

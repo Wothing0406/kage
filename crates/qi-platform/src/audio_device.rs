@@ -87,10 +87,68 @@ pub fn spawn_audio_monitor(cmd_tx: Sender<IslandCommand>, stop: Arc<AtomicBool>)
                         last_vol = Some((pct, muted));
                     }
                 }
-                thread::sleep(Duration::from_millis(400));
+                thread::sleep(Duration::from_millis(600));
             }
 
             CoUninitialize();
         })
         .ok();
+}
+
+/// Reads current default output master volume (`0..=100`, `muted`).
+pub fn get_master_volume() -> (u8, bool) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let res = (|| -> Option<(u8, bool)> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let (_, _, pct, muted) = read_default_audio_state(&enumerator)?;
+            Some((pct, muted))
+        })();
+        res.unwrap_or((50, false))
+    }
+}
+
+/// Sets Windows default output master volume (`0.0..=1.0`) directly via CoreAudio.
+pub fn set_master_volume(scalar: f32) -> bool {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let res = (|| -> Option<()> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                .ok()?;
+            let endpoint_vol: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+            let clamped = scalar.clamp(0.0, 1.0);
+            endpoint_vol
+                .SetMasterVolumeLevelScalar(clamped, std::ptr::null())
+                .ok()?;
+            if clamped > 0.01 {
+                let _ = endpoint_vol.SetMute(false, std::ptr::null());
+            }
+            Some(())
+        })();
+        res.is_some()
+    }
+}
+
+/// Toggles mute on Windows default output audio device.
+pub fn toggle_master_mute() -> bool {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let res = (|| -> Option<bool> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                .ok()?;
+            let endpoint_vol: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+            let muted = endpoint_vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            let next = !muted;
+            endpoint_vol.SetMute(next, std::ptr::null()).ok()?;
+            Some(next)
+        })();
+        res.unwrap_or(false)
+    }
 }

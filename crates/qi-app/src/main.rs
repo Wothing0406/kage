@@ -270,6 +270,7 @@ fn main() {
                     .unwrap_or(false)
             });
             let dock_anim = dock::tick_dock(dt, hide_dock);
+            dock_panel::tick_quick_panel();
 
             let mut active = false;
             let mut fast = false;
