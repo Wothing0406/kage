@@ -1,7 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod dock;
-mod dock_panel;
 mod settings_ui;
 mod tray;
 
@@ -109,7 +107,6 @@ fn reposition_island(hwnd: HWND, cfg: &AppConfig, dpi_scale: f32) {
 fn trigger_open_settings(cmd_tx: Sender<IslandCommand>, cfg: AppConfig) {
     open_or_focus_settings(cfg, move |ev| match ev {
         SettingsEvent::ConfigChanged(new_cfg) => {
-            dock::set_taskbar_style(new_cfg.taskbar_style);
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     reposition_island(app.hwnd, &new_cfg, app.dpi_scale);
@@ -220,7 +217,6 @@ fn main() {
         ));
         let monitors = PlatformMonitors::start(cmd_tx.clone());
         let tray = TrayIcon::new(hwnd);
-        dock::init_dock(config.taskbar_style);
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(AppRuntime {
@@ -252,8 +248,6 @@ fn main() {
         'main_loop: loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
-                    dock_panel::hide_quick_panel();
-                    dock::shutdown_dock();
                     break 'main_loop;
                 }
                 let _ = TranslateMessage(&msg);
@@ -263,14 +257,6 @@ fn main() {
             let now = Instant::now();
             let dt = (now - last_frame).as_secs_f32().clamp(0.001, 0.05);
             last_frame = now;
-            let hide_dock = APP.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .map(|a| a.coordinator.config.hide_in_fullscreen && !a.window_visible)
-                    .unwrap_or(false)
-            });
-            let dock_anim = dock::tick_dock(dt, hide_dock);
-            dock_panel::tick_quick_panel();
 
             let mut active = false;
             let mut fast = false;
@@ -369,9 +355,9 @@ fn main() {
             });
 
             let elapsed = now.elapsed();
-            if active || dock_anim {
-                // 60 FPS only while springs/dock move; ambient pixel motion at ~15 FPS.
-                let frame = Duration::from_millis(if fast || dock_anim { 16 } else { 66 });
+            if active {
+                // 60 FPS only while springs move; ambient pixel motion at ~15 FPS.
+                let frame = Duration::from_millis(if fast { 16 } else { 66 });
                 if elapsed < frame {
                     std::thread::sleep(frame - elapsed);
                 }

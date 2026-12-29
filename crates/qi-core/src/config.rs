@@ -75,45 +75,6 @@ impl DojoScene {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TaskbarStyle {
-    /// Leaves Windows taskbar untouched.
-    Normal,
-    /// Replaces TranslucentTB: makes Windows 11 taskbar 100% transparent over wallpaper.
-    Clear,
-    /// Liquid glass blur behind Windows 11 taskbar.
-    Blur,
-    /// Safely hides Windows taskbar and uses Kage's integrated Liquid-Glass Dock.
-    HiddenUseKageDock,
-}
-
-impl Default for TaskbarStyle {
-    fn default() -> Self {
-        Self::Clear
-    }
-}
-
-impl TaskbarStyle {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Normal => "Mặc định Win",
-            Self::Clear => "Trong suốt (Clear)",
-            Self::Blur => "Kính mờ (Blur)",
-            Self::HiddenUseKageDock => "Kage Dock (Ẩn TB)",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Normal => Self::Clear,
-            Self::Clear => Self::Blur,
-            Self::Blur => Self::HiddenUseKageDock,
-            Self::HiddenUseKageDock => Self::Normal,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum RestingLabel {
     ClockOnly,
     PcNameAndClock,
@@ -137,30 +98,6 @@ pub struct ModuleToggles {
     pub pomodoro_timer: bool,
     pub clock_display: bool,
     pub code_telemetry: bool,
-    #[serde(default = "default_true")]
-    pub liquid_dock: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_pinned_exes() -> Vec<String> {
-    let mut out = Vec::new();
-    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    let candidates = [
-        r"C:\Windows\explorer.exe".to_string(),
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
-        format!(r"{local}\Programs\Microsoft VS Code\Code.exe"),
-        format!(r"{local}\Programs\antigravity\Antigravity.exe"),
-        format!(r"{local}\Microsoft\WindowsApps\wt.exe"),
-    ];
-    for p in candidates {
-        if std::path::Path::new(&p).exists() {
-            out.push(p);
-        }
-    }
-    out
 }
 
 impl Default for ModuleToggles {
@@ -175,7 +112,6 @@ impl Default for ModuleToggles {
             pomodoro_timer: true,
             clock_display: true,
             code_telemetry: false, // Clean by default: no cluttered CPU/RAM on resting pill
-            liquid_dock: true,
         }
     }
 }
@@ -187,11 +123,6 @@ pub struct AppConfig {
     pub pc_name: String,
     pub resting_label: RestingLabel,
     pub dojo_scene: DojoScene,
-    #[serde(default)]
-    pub taskbar_style: TaskbarStyle,
-    /// Full executable paths pinned on the Kage Liquid-Glass Dock (right-click any Dock icon to pin/unpin).
-    #[serde(default = "default_pinned_exes")]
-    pub dock_pinned_exes: Vec<String>,
     pub start_with_windows: bool,
     pub hide_in_fullscreen: bool,
     pub offset_x: i32,
@@ -224,8 +155,6 @@ impl Default for AppConfig {
             pc_name: host,
             resting_label: RestingLabel::PcNameAndClock,
             dojo_scene: DojoScene::TokyoNight,
-            taskbar_style: TaskbarStyle::Clear,
-            dock_pinned_exes: default_pinned_exes(),
             start_with_windows: false,
             hide_in_fullscreen: true,
             offset_x: 0,

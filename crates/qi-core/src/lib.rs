@@ -3,7 +3,7 @@ pub mod coordinator;
 pub mod spring;
 pub mod state;
 
-pub use config::{AccentTheme, AppConfig, DojoScene, RestingLabel, TaskbarStyle};
+pub use config::{AccentTheme, AppConfig, DojoScene, RestingLabel};
 pub use coordinator::{IslandCommand, IslandCoordinator};
 pub use spring::{SpringParams, SpringPreset, SpringValue};
 pub use state::{

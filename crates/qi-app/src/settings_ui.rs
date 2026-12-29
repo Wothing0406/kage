@@ -60,7 +60,6 @@ enum UiControlAction {
     ToggleModule(usize),
     ToggleWinToasts,
     OpenConfigFile,
-    CycleTaskbarStyle,
     OpenBluetoothSettings,
     RescanDevices,
     OpenKageDropPage,
@@ -98,7 +97,7 @@ thread_local! {
 }
 
 const WIN_W: i32 = 680;
-const WIN_H: i32 = 740;
+const WIN_H: i32 = 680;
 
 pub fn open_or_focus_settings(cfg: AppConfig, on_event: impl FnMut(SettingsEvent) + 'static) {
     SETTINGS_WIN.with(|cell| {
@@ -331,15 +330,6 @@ impl SettingsState {
                     self.toggle_row(&mut pix, lbl, *on, y, w, UiControlAction::ToggleModule(idx));
                     y += 46.0;
                 }
-                self.action_row(
-                    &mut pix,
-                    "Thanh Taskbar (thay TranslucentTB)",
-                    self.cfg.taskbar_style.label(),
-                    y,
-                    w,
-                    UiControlAction::CycleTaskbarStyle,
-                );
-                y += 46.0;
                 let win_off = qi_platform::notifications::is_win_toasts_disabled();
                 self.toggle_row(&mut pix, "Chặn banner thông báo Windows gốc", win_off, y, w, UiControlAction::ToggleWinToasts);
                 y += 50.0;
@@ -763,10 +753,6 @@ impl SettingsState {
             UiControlAction::ToggleWinToasts => {
                 let next = !qi_platform::notifications::is_win_toasts_disabled();
                 let _ = qi_platform::notifications::set_win_toasts_disabled(next);
-            }
-            UiControlAction::CycleTaskbarStyle => {
-                self.cfg.taskbar_style = self.cfg.taskbar_style.next();
-                cfg_dirty = true;
             }
             UiControlAction::OpenConfigFile => {
                 let path = AppConfig::default_path();
