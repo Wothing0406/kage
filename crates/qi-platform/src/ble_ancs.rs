@@ -253,160 +253,187 @@ fn find_char(service: &GattDeviceService, target: GUID) -> Option<GattCharacteri
     }
 }
 
+fn log_ancs(msg: &str) {
+    let path = qi_core::AppConfig::config_dir().join("ancs.log");
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let ts = chrono::Local::now().format("%H:%M:%S");
+    let line = format!("[{ts}] {msg}\n");
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(line.as_bytes())
+        });
+}
+
 fn try_run_ancs_session(cmd_tx: &Sender<IslandCommand>, stop: &Arc<AtomicBool>) -> bool {
     let Ok(selector) = GattDeviceService::GetDeviceSelectorFromUuid(ANCS_SERVICE_UUID) else {
+        log_ancs("selector err");
         return false;
     };
     let Ok(devs) = DeviceInformation::FindAllAsyncAqsFilter(&selector)
         .and_then(|op| op.get())
     else {
+        log_ancs("find_all err");
         return false;
     };
     let count = devs.Size().unwrap_or(0);
     if count == 0 {
+        log_ancs("found=0 ANCS services");
         return false;
     }
 
-    let mut chosen_service: Option<GattDeviceService> = None;
+    log_ancs(&format!("found={count} ANCS services"));
     for i in 0..count {
-        if let Ok(info) = devs.GetAt(i) {
-            if let Ok(id) = info.Id() {
-                if let Ok(svc) = GattDeviceService::FromIdAsync(&id).and_then(|op| op.get()) {
-                    chosen_service = Some(svc);
-                    break;
-                }
+        let Ok(info) = devs.GetAt(i) else { continue };
+        let Ok(id) = info.Id() else { continue };
+        let id_str = id.to_string_lossy();
+        let service = match GattDeviceService::FromIdAsync(&id).and_then(|op| op.get()) {
+            Ok(s) => s,
+            Err(e) => {
+                log_ancs(&format!("FromId err ({e:?}): {id_str}"));
+                continue;
             }
-        }
-    }
-    let Some(service) = chosen_service else {
-        return false;
-    };
+        };
+        let (Some(notif_src), Some(ctrl_pt), Some(data_src)) = (
+            find_char(&service, ANCS_NOTIF_SOURCE_UUID),
+            find_char(&service, ANCS_CONTROL_POINT_UUID),
+            find_char(&service, ANCS_DATA_SOURCE_UUID),
+        ) else {
+            log_ancs(&format!("skip missing chars: {id_str}"));
+            continue;
+        };
 
-    let (Some(notif_src), Some(ctrl_pt), Some(data_src)) = (
-        find_char(&service, ANCS_NOTIF_SOURCE_UUID),
-        find_char(&service, ANCS_CONTROL_POINT_UUID),
-        find_char(&service, ANCS_DATA_SOURCE_UUID),
-    ) else {
-        return false;
-    };
+        let pending_cats: Arc<Mutex<HashMap<u32, u8>>> = Arc::new(Mutex::new(HashMap::new()));
+        let data_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
 
-    let pending_cats: Arc<Mutex<HashMap<u32, u8>>> = Arc::new(Mutex::new(HashMap::new()));
-    let data_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-
-    // Subscribe Data Source (Notify) -> decode Title / Message / AppId and push to Kage!
-    let ds_tx = cmd_tx.clone();
-    let ds_cats = pending_cats.clone();
-    let ds_buf = data_buf.clone();
-    let ds_handler = TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
-        move |_, args_opt| {
-            let Some(args) = args_opt.as_ref() else {
-                return Ok(());
-            };
-            let Some(chunk) = read_ibuffer(args) else {
-                return Ok(());
-            };
-            let parsed = {
-                let mut buf = ds_buf.lock().unwrap();
-                if buf.len() > 2048 {
-                    buf.clear();
-                }
-                buf.extend_from_slice(&chunk);
-                if let Some(attr) = parse_data_source_response(&buf) {
-                    buf.clear();
-                    Some(attr)
-                } else {
-                    None
-                }
-            };
-            if let Some(attr) = parsed {
-                let cat_id = ds_cats.lock().unwrap().remove(&attr.uid).unwrap_or(0);
-                let (cat_name, badge) = category_label(cat_id);
-                let app_name = friendly_ios_app(&attr.app_id, cat_name);
-                let title = if attr.title.is_empty() {
-                    cat_name.to_string()
-                } else {
-                    attr.title
+        // Subscribe Data Source (Notify) -> decode Title / Message / AppId and push to Kage!
+        let ds_tx = cmd_tx.clone();
+        let ds_cats = pending_cats.clone();
+        let ds_buf = data_buf.clone();
+        let ds_handler = TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
+            move |_, args_opt| {
+                let Some(args) = args_opt.as_ref() else {
+                    return Ok(());
                 };
-                let _ = ds_tx.send(IslandCommand::PushNotification(NotificationToast {
-                    badge_tag: badge.into(),
-                    app_name,
-                    title,
-                    body: attr.message,
-                    url: None,
-                }));
-            }
-            Ok(())
-        },
-    );
-    let _ = data_src.ValueChanged(&ds_handler);
-    if data_src
-        .WriteClientCharacteristicConfigurationDescriptorAsync(
-            GattClientCharacteristicConfigurationDescriptorValue::Notify,
-        )
-        .and_then(|op| op.get())
-        .is_err()
-    {
-        return false;
-    }
-
-    // Subscribe Notification Source (Notify) -> ask Control Point for full title/message.
-    let ns_tx = cmd_tx.clone();
-    let ns_cats = pending_cats;
-    let ns_ctrl = ctrl_pt;
-    let ns_ctrl_loop = ns_ctrl.clone();
-    let ns_handler = TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
-        move |_, args_opt| {
-            let Some(args) = args_opt.as_ref() else {
-                return Ok(());
-            };
-            let Some(bytes) = read_ibuffer(args) else {
-                return Ok(());
-            };
-            let Some(ev) = parse_notification_source(&bytes) else {
-                return Ok(());
-            };
-            if is_new_incoming_event(&ev) {
-                ns_cats.lock().unwrap().insert(ev.uid, ev.category_id);
-                // Instant alert for incoming calls even before Data Source attributes arrive.
-                if ev.category_id == 1 {
-                    ACTIVE_CALL_UID.store(ev.uid, Ordering::Relaxed);
-                    let _ = ns_tx.send(IslandCommand::PushNotification(NotificationToast {
-                        badge_tag: "CALL".into(),
-                        app_name: "Cuộc gọi iPhone".into(),
-                        title: "Cuộc gọi đến trên iPhone".into(),
-                        body: "Đang lấy tên người gọi...".into(),
+                let Some(chunk) = read_ibuffer(args) else {
+                    return Ok(());
+                };
+                let parsed = {
+                    let mut buf = ds_buf.lock().unwrap();
+                    if buf.len() > 2048 {
+                        buf.clear();
+                    }
+                    buf.extend_from_slice(&chunk);
+                    if let Some(attr) = parse_data_source_response(&buf) {
+                        buf.clear();
+                        Some(attr)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(attr) = parsed {
+                    let cat_id = ds_cats.lock().unwrap().remove(&attr.uid).unwrap_or(0);
+                    let (cat_name, badge) = category_label(cat_id);
+                    let app_name = friendly_ios_app(&attr.app_id, cat_name);
+                    let title = if attr.title.is_empty() {
+                        cat_name.to_string()
+                    } else {
+                        attr.title
+                    };
+                    log_ancs(&format!("DATA uid={} cat={cat_id} app={app_name} title={title}", attr.uid));
+                    let _ = ds_tx.send(IslandCommand::PushNotification(NotificationToast {
+                        badge_tag: badge.into(),
+                        app_name,
+                        title,
+                        body: attr.message,
                         url: None,
                     }));
                 }
-                let cmd = build_get_notification_attributes(ev.uid);
-                let _ = write_gatt(&ns_ctrl, &cmd);
+                Ok(())
+            },
+        );
+        let _ = data_src.ValueChanged(&ds_handler);
+        if let Err(e) = data_src
+            .WriteClientCharacteristicConfigurationDescriptorAsync(
+                GattClientCharacteristicConfigurationDescriptorValue::Notify,
+            )
+            .and_then(|op| op.get())
+        {
+            log_ancs(&format!("data_src CCCD err ({e:?}): {id_str}"));
+            continue;
+        }
+
+        // Subscribe Notification Source (Notify) -> ask Control Point for full title/message.
+        let ns_tx = cmd_tx.clone();
+        let ns_cats = pending_cats;
+        let ns_ctrl = ctrl_pt;
+        let ns_ctrl_loop = ns_ctrl.clone();
+        let ns_handler = TypedEventHandler::<GattCharacteristic, GattValueChangedEventArgs>::new(
+            move |_, args_opt| {
+                let Some(args) = args_opt.as_ref() else {
+                    return Ok(());
+                };
+                let Some(bytes) = read_ibuffer(args) else {
+                    return Ok(());
+                };
+                let Some(ev) = parse_notification_source(&bytes) else {
+                    return Ok(());
+                };
+                log_ancs(&format!(
+                    "EVENT id={:?} flags=0x{:02x} cat={} uid={}",
+                    ev.event_id, ev.event_flags, ev.category_id, ev.uid
+                ));
+                if is_new_incoming_event(&ev) {
+                    ns_cats.lock().unwrap().insert(ev.uid, ev.category_id);
+                    if ev.category_id == 1 {
+                        ACTIVE_CALL_UID.store(ev.uid, Ordering::Relaxed);
+                        let _ = ns_tx.send(IslandCommand::PushNotification(NotificationToast {
+                            badge_tag: "CALL".into(),
+                            app_name: "Cuộc gọi iPhone".into(),
+                            title: "Cuộc gọi đến trên iPhone".into(),
+                            body: "Đang lấy tên người gọi...".into(),
+                            url: None,
+                        }));
+                    }
+                    let cmd = build_get_notification_attributes(ev.uid);
+                    let _ = write_gatt(&ns_ctrl, &cmd);
+                }
+                Ok(())
+            },
+        );
+        let _ = notif_src.ValueChanged(&ns_handler);
+        if let Err(e) = notif_src
+            .WriteClientCharacteristicConfigurationDescriptorAsync(
+                GattClientCharacteristicConfigurationDescriptorValue::Notify,
+            )
+            .and_then(|op| op.get())
+        {
+            log_ancs(&format!("notif_src CCCD err ({e:?}): {id_str}"));
+            continue;
+        }
+
+        // Successfully subscribed! Hold session handlers alive and dispatch Answer / Decline actions.
+        log_ancs(&format!("SUBSCRIBED OK: {id_str}"));
+        let (act_tx, act_rx) = crossbeam_channel::bounded::<(u32, bool)>(8);
+        let _ = ANCS_ACTION_TX.set(act_tx);
+        ANCS_CONNECTED.store(true, Ordering::Relaxed);
+        while !stop.load(Ordering::Relaxed) {
+            if let Ok((uid, positive)) = act_rx.recv_timeout(Duration::from_secs(1)) {
+                let cmd = build_perform_action(uid, positive);
+                let ok = write_gatt(&ns_ctrl_loop, &cmd);
+                log_ancs(&format!("ACTION uid={uid} positive={positive} ok={ok}"));
             }
-            Ok(())
-        },
-    );
-    let _ = notif_src.ValueChanged(&ns_handler);
-    if notif_src
-        .WriteClientCharacteristicConfigurationDescriptorAsync(
-            GattClientCharacteristicConfigurationDescriptorValue::Notify,
-        )
-        .and_then(|op| op.get())
-        .is_err()
-    {
-        return false;
+        }
+        ANCS_CONNECTED.store(false, Ordering::Relaxed);
+        return true;
     }
 
-    // Keep session handlers alive and dispatch Answer / Decline actions to Control Point.
-    let (act_tx, act_rx) = crossbeam_channel::bounded::<(u32, bool)>(8);
-    let _ = ANCS_ACTION_TX.set(act_tx);
-    ANCS_CONNECTED.store(true, Ordering::Relaxed);
-    while !stop.load(Ordering::Relaxed) {
-        if let Ok((uid, positive)) = act_rx.recv_timeout(Duration::from_secs(1)) {
-            let cmd = build_perform_action(uid, positive);
-            let _ = write_gatt(&ns_ctrl_loop, &cmd);
-        }
-    }
-    ANCS_CONNECTED.store(false, Ordering::Relaxed);
-    true
+    false
 }
 
 pub fn spawn_ble_ancs_monitor(cmd_tx: Sender<IslandCommand>, stop: Arc<AtomicBool>) {

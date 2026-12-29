@@ -4,13 +4,13 @@
 
 **An ultra-lightweight Dynamic Island for Windows 10/11 — written in pure Rust.**
 
-**~2.2 MB** standalone binary · **~11.3 MB** Private RAM · **Zero Electron · Zero WebView2**
+**~2.2 MB** standalone binary · **~13.6 MB** Private RAM · **Zero Electron · Zero WebView2**
 
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows)
 ![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust)
 ![License](https://img.shields.io/badge/License-MIT-34A853?style=flat-square)
-![RAM](https://img.shields.io/badge/Idle%20RAM-~11.3%20MB-4285F4?style=flat-square)
-![Binary](https://img.shields.io/badge/Release%20Binary-2.16%20MB-FBBC04?style=flat-square)
+![RAM](https://img.shields.io/badge/Idle%20RAM-~13.6%20MB-4285F4?style=flat-square)
+![Binary](https://img.shields.io/badge/Release%20Binary-2.17%20MB-FBBC04?style=flat-square)
 
 </div>
 
@@ -43,9 +43,9 @@ Measured directly on the current release build (`Windows 11 x64`, `target/releas
 
 | Metric | Kage (Release) |
 | --- | --- |
-| Standalone binary | **2.16 MB** (`opt-level=3`, `lto="thin"`, `strip=true`) |
-| Private RAM (running) | **11.31 MB** |
-| Runtime dependencies | **None** (no Electron, no Chromium, no .NET, no WebView2) |
+| Standalone binary | **2.17 MB** (`opt-level=3`, `lto="fat"`, `strip=true`) |
+| Private RAM (running) | **~13.6 MB** |
+| Runtime dependencies | **None** (no Electron, no Chromium, no .NET, no WebView2, no OpenCV) |
 | Rendering | Pure CPU-backed `tiny-skia` + Win32 layered window |
 | Idle behavior | Sleeps when hidden (`Dormant`); skips animation ticks & repaints until hovered |
 
@@ -60,9 +60,13 @@ Measured directly on the current release build (`Windows 11 x64`, `target/releas
   3. **Kệ File** — Captures copied `FILE`, `TXT`, and `IMG` (`CF_DIB` → BMP thumbnail), skips password managers, and supports real outgoing drag-and-drop (`DoDragDrop`) directly into other apps.
   4. **AI** — Reads local Antigravity usage & session state cleanly with weekly / 5-hour quota seals.
   5. **Thông báo** — 7-day notification history (`%AppData%\KageIsland\notifications.json`), OTP masking, direct click-to-open for URLs in toast text and **latest screenshot file** on Snipping Tool toasts, plus 1-click toggle to suppress native Windows banners.
-  6. **Thiết bị** — Dynamic Windows PnP & Bluetooth device scanner (no hardcoded names), checks live `DEVPKEY_Bluetooth_DeviceIsConnected` so disconnected devices don't ghost, shows real `DEVPKEY_Device_BatteryPercentage`, and includes a scannable **KageDrop** QR code for receiving files over LAN.
+  6. **Thiết bị** — Realtime Windows PnP & Bluetooth device hub (`WM_DEVICECHANGE` instant rescan, no hardcoded names), checks live `DEVPKEY_Bluetooth_DeviceIsConnected` so disconnected devices don't ghost, reads `DEVPKEY_Device_BatteryPercentage` across Bluetooth & `MEDIA` (`Hands-Free`) nodes, and includes a scannable **KageDrop** QR code (`:47822`) for LAN file transfer + `/notify` & `/call` phone webhooks.
   7. **Server** — Optional Ubuntu + Docker monitor over your existing `ssh.exe` key (`docker ps` summary, unhealthy containers sorted first, Disk/crash alerts, 1-click `SSH` / `Logs` / `Restart`).
-  8. **Giờ & TT** — Pixel clock, free Open-Meteo weather, Pomodoro timer, and quick system stats.
+  8. **Giờ & TT** — Pixel clock, free Open-Meteo weather, Pomodoro timer, live `CPU · RAM · Pin` strip, and an **inline Pixel Widget Cam** (`128 × 68 px` live mirrored WinRT `MediaCapture` webcam — shows animated chibi & walking cat when OFF, shuts camera LED off immediately when closed).
+- **Phone Link alternative status (honest):**
+  - **Works today:** **KageDrop** (`:47822`) handles LAN file/photo/text drops and **`POST /notify` + `POST /call`** webhooks (iOS Shortcuts / Android MacroDroid), popping iPhone-style inline **`Từ chối` / `Nghe`** buttons on incoming call toasts.
+  - **In progress (do NOT uninstall Phone Link yet if you rely on voice calls):** Direct unpackaged BLE ANCS (`7905F431-B5CE-4E99-A40F-4B1E122D00D0`) client is implemented (with `EventFlagPreExisting` filtering & `Answer`/`Decline` Control Point commands), but Windows 10/11 currently returns `null` from `GattDeviceService::FromIdAsync` without an MSIX Sparse Package (`bluetooth` capability). Two-way PC mic/speaker voice audio (Bluetooth HFP) also remains restricted by Windows.
+- **Settings window (`680 × 680`, 4 tabs):** `Chung` (autostart, fullscreen hide, position/scale, hydration interval & **daily cup goal**, Pomodoro, toast duration, background opacity, spring preset), `Mô-đun` (toggles, native Win toast suppression, `config.json`), `Thiết bị` (live BLE ANCS status, KageDrop URL, Windows Bluetooth shortcut, instant rescan), and `Giao diện` (scene, 24h clock, crisp pixel toggle, 5 themes, custom GIF folder, test triggers).
 - **Custom embedded sound effects** (`PlaySoundW`, zero external audio dependencies) & custom Vietnamese-safe pixel fonts.
 
 ---
