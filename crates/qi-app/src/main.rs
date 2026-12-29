@@ -335,12 +335,13 @@ fn main() {
                             } else {
                                 app.renderer.advance_sprite(&snap, dt)
                             };
-                            active |= ticking || snap.cam_on;
+                            active |= ticking || snap.cam_on || snap.video_mode;
 
                             let periodic_clock =
                                 !dormant && last_idle_paint.elapsed() >= Duration::from_millis(500);
                             if active || sprite_stepped || app.dirty || periodic_clock {
-                                fast = app.dirty || app.coordinator.is_springing();
+                                // True 60 FPS during spring animations OR live video preview!
+                                fast = app.dirty || app.coordinator.is_springing() || snap.video_mode;
                                 app.renderer.render(&snap, &app.coordinator.config);
                                 app.dirty = false;
                                 last_idle_paint = now;

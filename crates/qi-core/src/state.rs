@@ -241,11 +241,11 @@ pub struct WeatherInfo {
     pub location_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VideoSession {
     pub url: String,
     pub title: String,
-    pub timestamp_secs: u32,
+    pub timestamp_secs: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -562,6 +562,8 @@ pub struct IslandSnapshot {
     pub weather: Option<WeatherInfo>,
     pub video_session: Option<VideoSession>,
     pub video_frame_png: Option<Vec<u8>>,
+    pub video_frame_rgba: Option<(u32, u32, Vec<u8>)>,
+    pub video_frame_seq: u64,
     pub cam_on: bool,
     pub cam_frame_rgba: Option<(u32, u32, Vec<u8>)>,
     pub video_mode: bool,

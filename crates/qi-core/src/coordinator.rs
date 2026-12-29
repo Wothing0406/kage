@@ -33,6 +33,7 @@ pub enum IslandCommand {
     UpdateWeather(WeatherInfo),
     UpdateVideoSession(Option<VideoSession>),
     UpdateVideoFrame(Vec<u8>),
+    UpdateVideoFrameRaw { width: u32, height: u32, rgba: Vec<u8> },
     SetCamOn(bool),
     UpdateCamFrame(Option<(u32, u32, Vec<u8>)>),
     SetVideoMode(bool),
@@ -151,10 +152,15 @@ pub struct IslandCoordinator {
     media: Option<MediaInfo>,
     cached_lyrics_key: String,
     cached_lyrics: Vec<LyricLine>,
+    last_video_sync_age: f32,
+    last_smtc_key: String,
+    last_smtc_pos: f32,
     telemetry: TelemetrySnapshot,
     weather: Option<WeatherInfo>,
     video_session: Option<VideoSession>,
     video_frame_png: Option<Vec<u8>>,
+    video_frame_rgba: Option<(u32, u32, Vec<u8>)>,
+    video_frame_seq: u64,
     cam_on: bool,
     cam_frame_rgba: Option<(u32, u32, Vec<u8>)>,
     video_mode: bool,
@@ -247,10 +253,15 @@ impl IslandCoordinator {
             media: None,
             cached_lyrics_key: String::new(),
             cached_lyrics: Vec::new(),
+            last_video_sync_age: 999.0,
+            last_smtc_key: String::new(),
+            last_smtc_pos: 0.0,
             telemetry: TelemetrySnapshot::default(),
             weather: None,
             video_session: None,
             video_frame_png: None,
+            video_frame_rgba: None,
+            video_frame_seq: 0,
             cam_on: false,
             cam_frame_rgba: None,
             video_mode: false,
@@ -586,11 +597,12 @@ impl IslandCoordinator {
                 self.weather = Some(w);
             }
             IslandCommand::UpdateVideoSession(v) => {
-                // Sync lyric playback position directly to Chrome's exact <video>.currentTime!
+                // Lock lyric playback position directly to Chrome's exact <video>.currentTime (sub-second!).
                 if let (Some(vs), Some(m)) = (&v, &mut self.media) {
-                    if m.is_playing && vs.timestamp_secs > 0 {
-                        let exact = vs.timestamp_secs as f32;
-                        if (m.position_secs - exact).abs() >= 0.8 {
+                    if m.is_playing && vs.timestamp_secs > 0.0 {
+                        let exact = vs.timestamp_secs;
+                        self.last_video_sync_age = 0.0;
+                        if (m.position_secs - exact).abs() >= 0.15 {
                             m.position_secs = exact;
                             if m.duration_secs > 1.0 {
                                 m.progress = (exact / m.duration_secs).clamp(0.0, 1.0);
@@ -602,6 +614,13 @@ impl IslandCoordinator {
             }
             IslandCommand::UpdateVideoFrame(png_bytes) => {
                 self.video_frame_png = Some(png_bytes);
+                self.video_frame_rgba = None;
+                self.video_frame_seq = self.video_frame_seq.wrapping_add(1);
+            }
+            IslandCommand::UpdateVideoFrameRaw { width, height, rgba } => {
+                self.video_frame_rgba = Some((width, height, rgba));
+                self.video_frame_png = None;
+                self.video_frame_seq = self.video_frame_seq.wrapping_add(1);
             }
             IslandCommand::SetCamOn(on) => {
                 self.cam_on = on;
@@ -694,12 +713,33 @@ impl IslandCoordinator {
             IslandCommand::UpdateMedia(mut media) => {
                 if let Some(m) = &mut media {
                     let key = format!("{}|{}", m.title, m.artist);
+                    let raw_smtc_pos = m.position_secs;
                     if key == self.cached_lyrics_key && !self.cached_lyrics.is_empty() {
                         m.lyrics = self.cached_lyrics.clone();
                     }
                     if let Some(prev) = &self.media {
                         m.eq_bars = prev.eq_bars;
+                        if key == self.last_smtc_key {
+                            // Never let Chrome's stale SMTC Position() drag lyrics backwards!
+                            // 1) If Chrome extension /video is syncing <video>.currentTime, keep it.
+                            // 2) Otherwise only adopt SMTC position when SMTC itself actually moved >1.5s.
+                            let smtc_moved = (raw_smtc_pos - self.last_smtc_pos).abs() > 1.5;
+                            if self.last_video_sync_age < 2.0 || !smtc_moved {
+                                m.position_secs = prev.position_secs;
+                                if m.duration_secs > 1.0 {
+                                    m.progress = (m.position_secs / m.duration_secs).clamp(0.0, 1.0);
+                                }
+                            }
+                        } else {
+                            self.last_video_sync_age = 999.0;
+                        }
                     }
+                    self.last_smtc_key = key;
+                    self.last_smtc_pos = raw_smtc_pos;
+                } else {
+                    self.last_smtc_key.clear();
+                    self.last_smtc_pos = 0.0;
+                    self.last_video_sync_age = 999.0;
                 }
                 self.media = media;
             }
@@ -1108,6 +1148,7 @@ impl IslandCoordinator {
             }
         }
 
+        self.last_video_sync_age = (self.last_video_sync_age + dt).min(999.0);
         if let Some(m) = &mut self.media {
             if m.is_playing {
                 m.position_secs += dt;
@@ -1286,6 +1327,8 @@ impl IslandCoordinator {
             weather: self.weather.clone(),
             video_session: self.video_session.clone(),
             video_frame_png: self.video_frame_png.clone(),
+            video_frame_rgba: self.video_frame_rgba.clone(),
+            video_frame_seq: self.video_frame_seq,
             cam_on: self.cam_on,
             cam_frame_rgba: self.cam_frame_rgba.clone(),
             video_mode: self.video_mode,

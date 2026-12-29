@@ -1,6 +1,7 @@
 // Intercepts web Notification() calls (forwards title + body + exact URL to KageNeko)
-// and streams smooth ~15 FPS mini frames + exact currentTime from YouTube / YT Music!
+// and streams crisp 192x108 raw RGBA frames at up to 60 FPS + exact currentTime from YouTube / YT Music!
 (() => {
+  const KAGE_URL = "http://127.0.0.1:47821";
   const OrigNotif = window.Notification;
   if (OrigNotif) {
     const Wrapped = function (title, options = {}) {
@@ -21,32 +22,58 @@
   }
 
   if (location.hostname.includes("youtube.com")) {
+    const W = 192;
+    const H = 108;
     const canvas = document.createElement("canvas");
-    canvas.width = 96;
-    canvas.height = 54;
-    const ctx = canvas.getContext("2d", { alpha: false });
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+    let frameInFlight = false;
     let lastMetaAt = 0;
 
-    setInterval(() => {
-      const v = document.querySelector("video");
-      if (!v || v.paused || v.readyState < 2) return;
-      const now = Date.now();
+    function sendMeta(v) {
+      const now = performance.now();
+      if (now - lastMetaAt < 180) return;
+      lastMetaAt = now;
+      fetch(`${KAGE_URL}/video`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: location.href,
+          title: document.title.replace(/ - YouTube( Music)?$/, ""),
+          timestamp: v.currentTime || 0
+        })
+      }).catch(() => {});
+    }
+
+    function sendRawFrame(v) {
+      if (!ctx || frameInFlight) return;
+      frameInFlight = true;
       try {
-        if (now - lastMetaAt >= 250) {
-          lastMetaAt = now;
-          chrome.runtime.sendMessage({
-            type: "kage_video",
-            url: location.href,
-            title: document.title.replace(/ - YouTube( Music)?$/, ""),
-            timestamp: v.currentTime || 0
+        ctx.drawImage(v, 0, 0, W, H);
+        const raw = ctx.getImageData(0, 0, W, H).data;
+        fetch(`${KAGE_URL}/video_frame_raw?w=${W}&h=${H}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: raw
+        })
+          .catch(() => {})
+          .finally(() => {
+            frameInFlight = false;
           });
-        }
-        if (ctx) {
-          ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-          const png_b64 = canvas.toDataURL("image/png");
-          chrome.runtime.sendMessage({ type: "kage_video_frame", png_b64 });
-        }
-      } catch (_) {}
-    }, 66);
+      } catch (_) {
+        frameInFlight = false;
+      }
+    }
+
+    function loop() {
+      const v = document.querySelector("video");
+      if (v && !v.paused && v.readyState >= 2) {
+        sendMeta(v);
+        sendRawFrame(v);
+      }
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
   }
 })();

@@ -91,8 +91,7 @@ pub struct IslandRenderer {
     pixmap: Pixmap,
     fonts: FontPack,
     pub chibi_atlas: ChibiSpriteAtlas,
-    cached_video_ptr: usize,
-    cached_video_len: usize,
+    cached_video_seq: u64,
     cached_video_pix: Option<Pixmap>,
     cached_qr_text: String,
     cached_qr_pix: Option<Pixmap>,
@@ -150,8 +149,7 @@ impl IslandRenderer {
                 pixmap,
                 fonts,
                 chibi_atlas,
-                cached_video_ptr: 0,
-                cached_video_len: 0,
+                cached_video_seq: 0,
                 cached_video_pix: None,
                 cached_qr_text: String::new(),
                 cached_qr_pix: None,
@@ -966,29 +964,53 @@ impl IslandRenderer {
 
         let mut drew_video = false;
         if snap.video_mode {
-            if let Some(png) = &snap.video_frame_png {
-                let ptr = png.as_ptr() as usize;
-                let len = png.len();
-                if self.cached_video_ptr != ptr || self.cached_video_len != len {
+            if snap.video_frame_seq != self.cached_video_seq {
+                if let Some((w, h, rgba)) = &snap.video_frame_rgba {
+                    if let Some(sz) = tiny_skia::IntSize::from_wh(*w, *h) {
+                        self.cached_video_pix = Pixmap::from_vec(rgba.clone(), sz);
+                    }
+                } else if let Some(png) = &snap.video_frame_png {
                     self.cached_video_pix = Pixmap::decode_png(png).ok();
-                    self.cached_video_ptr = ptr;
-                    self.cached_video_len = len;
                 }
-                if let Some(vid_pix) = &self.cached_video_pix {
-                    let inner_w = asz_w - 4.0;
-                    let inner_h = asz - 4.0;
-                    let sx = (inner_w * self.dpi_scale) / vid_pix.width().max(1) as f32;
-                    let sy = (inner_h * self.dpi_scale) / vid_pix.height().max(1) as f32;
-                    let xf = Transform::from_scale(sx, sy)
-                        .post_translate((ax + 2.0) * self.dpi_scale, (ay + 2.0) * self.dpi_scale);
-                    let paint = PixmapPaint {
-                        opacity: op,
-                        blend_mode: tiny_skia::BlendMode::SourceOver,
-                        quality: FilterQuality::Bilinear,
-                    };
-                    self.pixmap.draw_pixmap(0, 0, vid_pix.as_ref(), &paint, xf, None);
-                    drew_video = true;
+                self.cached_video_seq = snap.video_frame_seq;
+            }
+            if let Some(vid_pix) = &self.cached_video_pix {
+                // Crisp center-crop aspect-fill inside the preview frame (zero stretching!).
+                let inner_w = asz_w - 4.0;
+                let inner_h = asz - 4.0;
+                let vw = vid_pix.width().max(1) as f32;
+                let vh = vid_pix.height().max(1) as f32;
+                let target_pw = inner_w * self.dpi_scale;
+                let target_ph = inner_h * self.dpi_scale;
+                let scale = (target_pw / vw).max(target_ph / vh);
+                let draw_w = vw * scale;
+                let draw_h = vh * scale;
+                let dx = (ax + 2.0) * self.dpi_scale + (target_pw - draw_w) * 0.5;
+                let dy = (ay + 2.0) * self.dpi_scale + (target_ph - draw_h) * 0.5;
+                let xf = Transform::from_scale(scale, scale).post_translate(dx, dy);
+                let paint = PixmapPaint {
+                    opacity: op,
+                    blend_mode: tiny_skia::BlendMode::SourceOver,
+                    quality: FilterQuality::Bilinear,
+                };
+                if let Some(clip_rect) = tiny_skia::Rect::from_xywh(
+                    (ax + 2.0) * self.dpi_scale,
+                    (ay + 2.0) * self.dpi_scale,
+                    target_pw,
+                    target_ph,
+                ) {
+                    let mut pb = tiny_skia::PathBuilder::new();
+                    pb.push_rect(clip_rect);
+                    if let Some(clip_path) = pb.finish() {
+                        if let Some(mut mask) = tiny_skia::Mask::new(self.pixmap.width(), self.pixmap.height()) {
+                            mask.fill_path(&clip_path, tiny_skia::FillRule::Winding, false, Transform::identity());
+                            self.pixmap.draw_pixmap(0, 0, vid_pix.as_ref(), &paint, xf, Some(&mask));
+                        } else {
+                            self.pixmap.draw_pixmap(0, 0, vid_pix.as_ref(), &paint, xf, None);
+                        }
+                    }
                 }
+                drew_video = true;
             }
             if !drew_video {
                 self.text_ui(true, false, "Đợi frame", 10.5, ax + 4.0, ay + 24.0, asz_w - 8.0, TextAlign::Center, PRIMARY_M3, op);

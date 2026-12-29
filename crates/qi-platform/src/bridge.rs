@@ -46,13 +46,25 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn parse_query_u32(path_and_query: &str, key: &str) -> Option<u32> {
+    let q = path_and_query.split_once('?')?.1;
+    for pair in q.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k == key {
+            return v.parse::<u32>().ok();
+        }
+    }
+    None
+}
+
 fn handle_client(mut stream: TcpStream, cmd_tx: &Sender<IslandCommand>) {
     // CRITICAL FIX (Windows): Accepted TcpStream inherits non-blocking mode from TcpListener!
-    // Force blocking mode so multi-packet `/video_frame` PNG JSON payloads never truncate at WouldBlock.
+    // Force blocking mode so multi-packet `/video_frame*` payloads never truncate at WouldBlock.
     let _ = stream.set_nonblocking(false);
+    let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
-    let mut buf = Vec::with_capacity(16_384);
-    let mut tmp = [0u8; 8192];
+    let mut buf = Vec::with_capacity(96 * 1024);
+    let mut tmp = [0u8; 16_384];
     let mut header_end = None;
     let mut content_len = 0usize;
 
@@ -75,7 +87,7 @@ fn handle_client(mut stream: TcpStream, cmd_tx: &Sender<IslandCommand>) {
                     }
                 }
                 if let Some(he) = header_end {
-                    if buf.len() >= he + content_len || buf.len() > 262_144 {
+                    if buf.len() >= he + content_len || buf.len() > 524_288 {
                         break;
                     }
                 }
@@ -100,6 +112,23 @@ fn handle_client(mut stream: TcpStream, cmd_tx: &Sender<IslandCommand>) {
         return;
     }
 
+    // Fast binary RGBA path (zero JSON/base64/PNG overhead -> smooth 60 FPS!)
+    if path.starts_with("/video_frame_raw") {
+        let w = parse_query_u32(path, "w").unwrap_or(0);
+        let h = parse_query_u32(path, "h").unwrap_or(0);
+        let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if w > 0 && w <= 320 && h > 0 && h <= 240 && body.len() == expected {
+            let _ = cmd_tx.send(IslandCommand::UpdateVideoFrameRaw {
+                width: w,
+                height: h,
+                rgba: body.to_vec(),
+            });
+        }
+        let ok_resp = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
+        let _ = stream.write_all(ok_resp.as_bytes());
+        return;
+    }
+
     if let Ok(json) = serde_json::from_slice::<Value>(body) {
         match path {
             "/notify" => {
@@ -118,7 +147,7 @@ fn handle_client(mut stream: TcpStream, cmd_tx: &Sender<IslandCommand>) {
             "/video" => {
                 if let Some(url) = json.get("url").and_then(|v| v.as_str()) {
                     let title = json.get("title").and_then(|v| v.as_str()).unwrap_or("Video").to_string();
-                    let ts = json.get("timestamp").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as u32;
+                    let ts = json.get("timestamp").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as f32;
                     let _ = cmd_tx.send(IslandCommand::UpdateVideoSession(Some(VideoSession {
                         url: url.to_string(),
                         title,
