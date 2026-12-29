@@ -145,6 +145,24 @@ fn default_true() -> bool {
     true
 }
 
+fn default_pinned_exes() -> Vec<String> {
+    let mut out = Vec::new();
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let candidates = [
+        r"C:\Windows\explorer.exe".to_string(),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
+        format!(r"{local}\Programs\Microsoft VS Code\Code.exe"),
+        format!(r"{local}\Programs\antigravity\Antigravity.exe"),
+        format!(r"{local}\Microsoft\WindowsApps\wt.exe"),
+    ];
+    for p in candidates {
+        if std::path::Path::new(&p).exists() {
+            out.push(p);
+        }
+    }
+    out
+}
+
 impl Default for ModuleToggles {
     fn default() -> Self {
         Self {
@@ -171,6 +189,9 @@ pub struct AppConfig {
     pub dojo_scene: DojoScene,
     #[serde(default)]
     pub taskbar_style: TaskbarStyle,
+    /// Full executable paths pinned on the Kage Liquid-Glass Dock (right-click any Dock icon to pin/unpin).
+    #[serde(default = "default_pinned_exes")]
+    pub dock_pinned_exes: Vec<String>,
     pub start_with_windows: bool,
     pub hide_in_fullscreen: bool,
     pub offset_x: i32,
@@ -204,6 +225,7 @@ impl Default for AppConfig {
             resting_label: RestingLabel::PcNameAndClock,
             dojo_scene: DojoScene::TokyoNight,
             taskbar_style: TaskbarStyle::Clear,
+            dock_pinned_exes: default_pinned_exes(),
             start_with_windows: false,
             hide_in_fullscreen: true,
             offset_x: 0,

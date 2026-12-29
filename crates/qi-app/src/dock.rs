@@ -1,11 +1,12 @@
 //! Integrated **Kage macOS Liquid-Glass Dock** (inspired by macOS Sequoia & `Z-n1ght/smooth-plus`).
-//! - True **60 FPS Gaussian fisheye magnification wave** across real Windows app icons (`48x48 HICON`)
-//! - Unified floating translucent liquid-glass capsule with Start (`⊞`), Search (`🔍`),
-//!   live running windows, active foreground glow pill, floating glass tooltip,
-//!   Task Manager (`TM`), and stacked `HH:MM:SS` / `DD/MM` clock.
-//! - Only displays when `TaskbarStyle::HiddenUseKageDock` is active (never stacks on top of Explorer).
+//! - **Pinned apps** persisted in `%AppData%\KageIsland\config.json` (`dock_pinned_exes`),
+//!   merged cleanly with **live open Windows apps** (`48x48 HICON` bitmaps).
+//! - **Right-click any Dock icon** to Pin / Unpin instantly.
+//! - True **60 FPS Gaussian fisheye magnification wave** + floating glass tooltip.
+//! - **Click Clock/Date** to open the floating **Quick Calendar & System Panel** (`dock_panel.rs`).
+//! - Only displays when `TaskbarStyle::HiddenUseKageDock` is active (never stacks over Explorer).
 
-use qi_core::TaskbarStyle;
+use qi_core::{AppConfig, TaskbarStyle};
 use qi_platform::taskbar::{self, TaskWindow};
 use qi_render::text::{draw_text, FontPack, TextAlign};
 use qi_render::theme::{
@@ -13,6 +14,8 @@ use qi_render::theme::{
     PRIMARY_M3,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 use tiny_skia::{
@@ -33,20 +36,32 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetSystemMetrics, LoadCursorW, RegisterClassW, SetWindowPos,
     ShowWindow, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, SM_CXSCREEN,
     SM_CYSCREEN, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
-const DOCK_W: u32 = 880;
-const DOCK_H: u32 = 108; // generous headroom for macOS magnification wave + glass tooltip
+const DOCK_W: u32 = 960;
+const DOCK_H: u32 = 108;
 const MA_NOACTIVATE: isize = 3;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+struct DockEntry {
+    exe: String,
+    label: String,
+    hwnd: Option<isize>,
+    pinned: bool,
+    active: bool,
+    minimized: bool,
+    icon_rgba: Option<(u32, u32, Vec<u8>)>,
+}
+
+#[derive(Clone)]
 enum DockTarget {
     Start,
     Search,
-    Window(isize),
+    Entry(usize),
     TaskMgr,
+    ClockPanel,
 }
 
 struct DockState {
@@ -56,12 +71,15 @@ struct DockState {
     hovered: bool,
     cursor_x: Option<f32>,
     hover_idx: Option<usize>,
-    hover_special: Option<u8>, // 0=Start, 1=Search, 2=TM
+    hover_special: Option<u8>, // 0=Start, 1=Search, 2=TM, 3=Clock
     visible: bool,
-    reveal: f32, // 0.0 = slim glass rail at bottom, 1.0 = full floating liquid-glass dock
-    windows: Vec<TaskWindow>,
-    scales: Vec<f32>, // smoothly interpolated macOS magnification factor per window icon
+    reveal: f32,
+    pinned_exes: Vec<String>,
+    exe_icon_cache: HashMap<String, Option<(u32, u32, Vec<u8>)>>,
+    entries: Vec<DockEntry>,
+    scales: Vec<f32>,
     hit_boxes: Vec<(f32, f32, f32, f32, DockTarget)>,
+    toast_msg: Option<(String, Instant)>,
     last_win_scan: Instant,
     last_accent_apply: Instant,
     last_second: u32,
@@ -71,8 +89,78 @@ thread_local! {
     static DOCK: RefCell<Option<DockState>> = const { RefCell::new(None) };
 }
 
+fn exe_display_name(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "App".into())
+}
+
+fn merge_entries(
+    pinned_exes: &[String],
+    open_wins: Vec<TaskWindow>,
+    icon_cache: &mut HashMap<String, Option<(u32, u32, Vec<u8>)>>,
+) -> Vec<DockEntry> {
+    let mut out = Vec::new();
+    let mut used_hwnds = Vec::new();
+
+    // 1. Pinned apps first (preserving user order)
+    for pexe in pinned_exes {
+        let plow = pexe.to_lowercase();
+        let matched = open_wins
+            .iter()
+            .find(|w| w.exe.to_lowercase() == plow && !used_hwnds.contains(&w.hwnd));
+        if let Some(w) = matched {
+            used_hwnds.push(w.hwnd);
+            out.push(DockEntry {
+                exe: if w.exe.is_empty() { pexe.clone() } else { w.exe.clone() },
+                label: w.title.clone(),
+                hwnd: Some(w.hwnd),
+                pinned: true,
+                active: w.active,
+                minimized: w.minimized,
+                icon_rgba: w.icon_rgba.clone(),
+            });
+        } else {
+            let icon = icon_cache
+                .entry(plow)
+                .or_insert_with(|| taskbar::icon_for_exe(pexe, 48))
+                .clone();
+            out.push(DockEntry {
+                exe: pexe.clone(),
+                label: exe_display_name(pexe),
+                hwnd: None,
+                pinned: true,
+                active: false,
+                minimized: false,
+                icon_rgba: icon,
+            });
+        }
+    }
+
+    // 2. Remaining unpinned open windows
+    for w in open_wins {
+        if used_hwnds.contains(&w.hwnd) {
+            continue;
+        }
+        out.push(DockEntry {
+            exe: w.exe,
+            label: w.title,
+            hwnd: Some(w.hwnd),
+            pinned: false,
+            active: w.active,
+            minimized: w.minimized,
+            icon_rgba: w.icon_rgba,
+        });
+    }
+
+    out.truncate(14);
+    out
+}
+
 pub fn init_dock(style: TaskbarStyle) {
     taskbar::apply_taskbar_style(style);
+    let cfg = AppConfig::load();
     unsafe {
         let Ok(hinst) = GetModuleHandleW(None) else {
             return;
@@ -124,12 +212,17 @@ pub fn init_dock(style: TaskbarStyle) {
         }
 
         DOCK.with(|cell| {
-            let wins = if use_dock {
-                taskbar::list_taskbar_windows(12)
+            let mut icon_cache = HashMap::new();
+            let entries = if use_dock {
+                merge_entries(
+                    &cfg.dock_pinned_exes,
+                    taskbar::list_taskbar_windows(12),
+                    &mut icon_cache,
+                )
             } else {
                 Vec::new()
             };
-            let scales = vec![1.0; wins.len()];
+            let scales = vec![1.0; entries.len()];
             let mut st = DockState {
                 hwnd,
                 fonts: FontPack::load_windows_fonts(),
@@ -140,9 +233,12 @@ pub fn init_dock(style: TaskbarStyle) {
                 hover_special: None,
                 visible: use_dock,
                 reveal: 0.0,
-                windows: wins,
+                pinned_exes: cfg.dock_pinned_exes,
+                exe_icon_cache: icon_cache,
+                entries,
                 scales,
                 hit_boxes: Vec::new(),
+                toast_msg: None,
                 last_win_scan: Instant::now(),
                 last_accent_apply: Instant::now(),
                 last_second: 99,
@@ -157,6 +253,9 @@ pub fn init_dock(style: TaskbarStyle) {
 
 pub fn set_taskbar_style(style: TaskbarStyle) {
     taskbar::apply_taskbar_style(style);
+    if style != TaskbarStyle::HiddenUseKageDock {
+        crate::dock_panel::hide_quick_panel();
+    }
     DOCK.with(|cell| {
         if let Some(st) = cell.borrow_mut().as_mut() {
             st.style = style;
@@ -170,10 +269,14 @@ pub fn set_taskbar_style(style: TaskbarStyle) {
                 );
             }
             if use_dock {
-                st.windows = taskbar::list_taskbar_windows(12);
-                st.scales = vec![1.0; st.windows.len()];
+                st.entries = merge_entries(
+                    &st.pinned_exes,
+                    taskbar::list_taskbar_windows(12),
+                    &mut st.exe_icon_cache,
+                );
+                st.scales = vec![1.0; st.entries.len()];
                 st.last_win_scan = Instant::now();
-                st.reveal = 1.0; // show cleanly right away when switching to Kage Dock
+                st.reveal = 1.0;
                 st.render();
             }
         }
@@ -181,6 +284,7 @@ pub fn set_taskbar_style(style: TaskbarStyle) {
 }
 
 pub fn shutdown_dock() {
+    crate::dock_panel::hide_quick_panel();
     taskbar::restore_taskbar_if_hidden();
 }
 
@@ -188,7 +292,6 @@ pub fn tick_dock(dt: f32, hide_fullscreen: bool) -> bool {
     let mut animating = false;
     DOCK.with(|cell| {
         if let Some(st) = cell.borrow_mut().as_mut() {
-            // Re-assert Clear/Blur/Hidden periodically so Explorer never reverts transparency.
             if st.last_accent_apply.elapsed() >= Duration::from_millis(1600) {
                 taskbar::apply_taskbar_style(st.style);
                 st.last_accent_apply = Instant::now();
@@ -220,21 +323,32 @@ pub fn tick_dock(dt: f32, hide_fullscreen: bool) -> bool {
             }
             let mut dirty = (st.reveal - prev).abs() > 0.002;
 
+            if let Some((_, at)) = &st.toast_msg {
+                if at.elapsed() > Duration::from_millis(1400) {
+                    st.toast_msg = None;
+                    dirty = true;
+                }
+            }
+
             let need_scan =
-                st.reveal > 0.05 && st.last_win_scan.elapsed() >= Duration::from_millis(1100);
+                st.reveal > 0.05 && st.last_win_scan.elapsed() >= Duration::from_millis(1200);
             if need_scan {
-                st.windows = taskbar::list_taskbar_windows(12);
-                st.scales.resize(st.windows.len(), 1.0);
+                st.entries = merge_entries(
+                    &st.pinned_exes,
+                    taskbar::list_taskbar_windows(12),
+                    &mut st.exe_icon_cache,
+                );
+                st.scales.resize(st.entries.len(), 1.0);
                 st.last_win_scan = Instant::now();
                 dirty = true;
             }
 
-            // Smooth macOS Gaussian fisheye magnification interpolation (60 FPS when hovered!)
             let base_slot = 44.0;
-            let count = st.windows.len().max(1);
-            let left_w = 92.0; // Start + Search + divider
-            let right_w = 136.0; // divider + TM + stacked clock/date
-            let panel_w = (left_w + count as f32 * base_slot + right_w + 18.0).min(DOCK_W as f32 - 20.0);
+            let count = st.entries.len().max(1);
+            let left_w = 92.0;
+            let right_w = 136.0;
+            let panel_w =
+                (left_w + count as f32 * base_slot + right_w + 18.0).min(DOCK_W as f32 - 20.0);
             let px = (DOCK_W as f32 - panel_w) * 0.5;
             let icons_start = px + left_w;
 
@@ -244,7 +358,6 @@ pub fn tick_dock(dt: f32, hide_fullscreen: bool) -> bool {
                     if let Some(cx) = st.cursor_x {
                         let ic_center = icons_start + i as f32 * base_slot + base_slot * 0.5;
                         let dist = (cx - ic_center).abs();
-                        // Real smooth macOS bell curve magnification (`1.0 -> 1.56x`)
                         1.0 + 0.56 * (-(dist * dist) / (58.0 * 58.0)).exp()
                     } else {
                         1.0
@@ -347,7 +460,6 @@ impl DockState {
         let h = DOCK_H as f32;
 
         if self.reveal < 0.04 {
-            // Subtle auto-hidden macOS/Google 4-color glass rail flush at bottom edge
             let rw = 160.0;
             let rx = (w - rw) * 0.5;
             let seg = rw / 4.0;
@@ -370,7 +482,7 @@ impl DockState {
         }
 
         let base_slot = 44.0;
-        let count = self.windows.len().max(1);
+        let count = self.entries.len().max(1);
         let left_w = 92.0;
         let right_w = 136.0;
         let panel_w = (left_w + count as f32 * base_slot + right_w + 18.0).min(w - 20.0);
@@ -378,7 +490,6 @@ impl DockState {
         let px = (w - panel_w) * 0.5;
         let py = h - 7.0 - panel_h * self.reveal;
 
-        // Soft layered drop shadow for authentic floating depth
         fill_rr(
             &mut pix,
             px - 3.0,
@@ -388,7 +499,6 @@ impl DockState {
             21.0,
             rgba(0, 0, 0, (90.0 * self.reveal) as u8),
         );
-        // Frosted liquid-glass dark capsule body
         fill_rr(
             &mut pix,
             px,
@@ -398,7 +508,6 @@ impl DockState {
             20.0,
             rgba(14, 18, 30, (202.0 * self.reveal) as u8),
         );
-        // Crisp glass outer rim
         stroke_rr(
             &mut pix,
             px + 0.5,
@@ -408,7 +517,6 @@ impl DockState {
             20.0,
             rgba(195, 218, 255, (92.0 * self.reveal) as u8),
         );
-        // Top specular liquid-glass highlight sheen
         fill_rr(
             &mut pix,
             px + 20.0,
@@ -419,7 +527,7 @@ impl DockState {
             rgba(255, 255, 255, (68.0 * self.reveal) as u8),
         );
 
-        // --- LEFT: Start (4-square) + Search + Divider ---
+        // LEFT: Start + Search + divider
         let sx = px + 14.0;
         let sy = py + 11.0;
         let start_hov = self.hover_special == Some(0);
@@ -437,19 +545,16 @@ impl DockState {
                 (190.0 * self.reveal) as u8,
             ),
         );
-        // Crisp 4-color Google / Windows mini emblem
         let sq = 6.0;
         let sp = 2.0;
-        let ex = sx + 9.0;
-        let ey = sy + 9.0;
         let cols = [GOOGLE_BLUE, GOOGLE_GREEN, GOOGLE_YELLOW, GOOGLE_RED];
         for r in 0..2 {
             for c in 0..2 {
                 let col = cols[r * 2 + c];
                 fill_rr(
                     &mut pix,
-                    ex + c as f32 * (sq + sp),
-                    ey + r as f32 * (sq + sp),
+                    sx + 9.0 + c as f32 * (sq + sp),
+                    sy + 9.0 + r as f32 * (sq + sp),
                     sq,
                     sq,
                     1.5,
@@ -497,11 +602,9 @@ impl DockState {
         self.hit_boxes
             .push((qx, py, qx + 32.0, py + panel_h, DockTarget::Search));
 
-        // Left divider
-        let ldiv = px + left_w - 8.0;
         fill_rr(
             &mut pix,
-            ldiv,
+            px + left_w - 8.0,
             py + 12.0,
             1.0,
             panel_h - 24.0,
@@ -509,11 +612,25 @@ impl DockState {
             rgba(140, 165, 210, (105.0 * self.reveal) as u8),
         );
 
-        // --- CENTER: Real open Windows apps with macOS Gaussian fisheye magnification! ---
+        // CENTER: Pinned apps + separator + Unpinned open windows (macOS fisheye magnification!)
         let mut ix = px + left_w;
-        let mut tooltip: Option<(f32, f32, &str)> = None;
+        let mut tooltip: Option<(f32, f32, String)> = None;
+        let mut drew_pin_sep = false;
 
-        for (i, win) in self.windows.iter().enumerate() {
+        for (i, entry) in self.entries.iter().enumerate() {
+            if !entry.pinned && !drew_pin_sep && i > 0 {
+                fill_rr(
+                    &mut pix,
+                    ix - 1.0,
+                    py + 14.0,
+                    1.0,
+                    panel_h - 28.0,
+                    0.0,
+                    rgba(140, 165, 210, (85.0 * self.reveal) as u8),
+                );
+                drew_pin_sep = true;
+            }
+
             let scale_f = *self.scales.get(i).unwrap_or(&1.0);
             let icon_sz = (30.0 * scale_f).min(48.0);
             let lift = (scale_f - 1.0) * 26.0;
@@ -521,15 +638,27 @@ impl DockState {
             let icy = py + (panel_h - icon_sz) * 0.5 - 2.0 - lift;
 
             if self.hover_idx == Some(i) {
-                tooltip = Some((ix + base_slot * 0.5, icy - 6.0, win.title.as_str()));
+                let tag = if entry.pinned { " (chuột phải bỏ ghim)" } else { " (chuột phải ghim)" };
+                let base_lbl = if entry.label.chars().count() > 22 {
+                    format!("{}...", entry.label.chars().take(20).collect::<String>())
+                } else {
+                    entry.label.clone()
+                };
+                tooltip = Some((ix + base_slot * 0.5, icy - 6.0, format!("{base_lbl}{tag}")));
             }
 
-            if let Some((iw, ih, ref px_bytes)) = win.icon_rgba {
+            if let Some((iw, ih, ref px_bytes)) = entry.icon_rgba {
                 if let Some(mut icon_pix) = Pixmap::new(iw, ih) {
                     let dst = icon_pix.data_mut();
                     let n = dst.len().min(px_bytes.len());
                     dst[..n].copy_from_slice(&px_bytes[..n]);
-                    let op = if win.minimized { 0.65 } else { 1.0 } * self.reveal;
+                    let op = if entry.hwnd.is_none() {
+                        0.82
+                    } else if entry.minimized {
+                        0.65
+                    } else {
+                        1.0
+                    } * self.reveal;
                     let paint = PixmapPaint {
                         opacity: op,
                         quality: FilterQuality::Bilinear,
@@ -546,7 +675,7 @@ impl DockState {
                     );
                 }
             } else {
-                let ch = win.title.chars().next().unwrap_or('?').to_string();
+                let ch = entry.label.chars().next().unwrap_or('?').to_string();
                 fill_rr(&mut pix, icx, icy, icon_sz, icon_sz, 9.0, rgba(42, 52, 78, 225));
                 draw_text(
                     &mut pix.as_mut(),
@@ -562,36 +691,38 @@ impl DockState {
                 );
             }
 
-            // Active foreground glow pill / running dot underneath icon
-            let dot_w = if win.active { 14.0 } else { 5.0 };
-            let dot_col = if win.active {
-                GOOGLE_BLUE
-            } else if win.minimized {
-                [120, 134, 158]
-            } else {
-                [210, 224, 248]
-            };
-            fill_rr(
-                &mut pix,
-                ix + (base_slot - dot_w) * 0.5,
-                py + panel_h - 6.0,
-                dot_w,
-                3.0,
-                1.5,
-                rgba(dot_col[0], dot_col[1], dot_col[2], (240.0 * self.reveal) as u8),
-            );
+            // Running / active indicator dot (hidden when pinned app is closed)
+            if entry.hwnd.is_some() {
+                let dot_w = if entry.active { 14.0 } else { 5.0 };
+                let dot_col = if entry.active {
+                    GOOGLE_BLUE
+                } else if entry.minimized {
+                    [120, 134, 158]
+                } else {
+                    [210, 224, 248]
+                };
+                fill_rr(
+                    &mut pix,
+                    ix + (base_slot - dot_w) * 0.5,
+                    py + panel_h - 6.0,
+                    dot_w,
+                    3.0,
+                    1.5,
+                    rgba(dot_col[0], dot_col[1], dot_col[2], (240.0 * self.reveal) as u8),
+                );
+            }
 
             self.hit_boxes.push((
                 ix,
                 py - 18.0,
                 ix + base_slot,
                 py + panel_h,
-                DockTarget::Window(win.hwnd),
+                DockTarget::Entry(i),
             ));
             ix += base_slot;
         }
 
-        // --- RIGHT: Divider + TM + Stacked Clock & Date (Smooth Plus style!) ---
+        // RIGHT: Divider + TM + Clickable Clock/Date (opens Quick Calendar & System Side-Panel!)
         let div_x = px + panel_w - right_w - 6.0;
         fill_rr(
             &mut pix,
@@ -635,15 +766,25 @@ impl DockState {
         self.hit_boxes
             .push((tm_x, py, tm_x + 34.0, py + panel_h, DockTarget::TaskMgr));
 
-        let now = chrono::Local::now();
-        let clock = now.format("%H:%M:%S").to_string();
-        let date = now.format("%d/%m/%Y").to_string();
         let cx = tm_x + 40.0;
         let cw = px + panel_w - cx - 12.0;
+        let clk_hov = self.hover_special == Some(3);
+        if clk_hov {
+            fill_rr(
+                &mut pix,
+                cx - 2.0,
+                py + 7.0,
+                cw + 4.0,
+                panel_h - 14.0,
+                10.0,
+                rgba(255, 255, 255, (22.0 * self.reveal) as u8),
+            );
+        }
+        let now = chrono::Local::now();
         draw_text(
             &mut pix.as_mut(),
             &self.fonts.mono,
-            &clock,
+            &now.format("%H:%M:%S").to_string(),
             16.0,
             cx,
             py + 19.0,
@@ -655,7 +796,7 @@ impl DockState {
         draw_text(
             &mut pix.as_mut(),
             &self.fonts.mono,
-            &date,
+            &now.format("%d/%m/%Y").to_string(),
             10.5,
             cx,
             py + 37.0,
@@ -664,16 +805,20 @@ impl DockState {
             ON_SURFACE_VAR,
             self.reveal,
         );
+        self.hit_boxes
+            .push((cx - 2.0, py, px + panel_w, py + panel_h, DockTarget::ClockPanel));
 
-        // Floating glass tooltip pill tracking cleanly above the magnified icon
-        if let Some((cx, top_y, title)) = tooltip {
-            let short = if title.chars().count() > 28 {
-                format!("{}...", title.chars().take(26).collect::<String>())
-            } else {
-                title.to_string()
-            };
-            let tip_w = (short.chars().count() as f32 * 6.8 + 20.0).clamp(76.0, 236.0);
-            let tip_x = (cx - tip_w * 0.5).clamp(4.0, w - tip_w - 4.0);
+        // Floating tooltip (or pin/unpin feedback toast)
+        if let Some((msg, _)) = &self.toast_msg {
+            let tip_w = (msg.chars().count() as f32 * 7.2 + 24.0).clamp(110.0, 260.0);
+            let tip_x = (w - tip_w) * 0.5;
+            let tip_y = (py - 26.0).max(2.0);
+            fill_rr(&mut pix, tip_x, tip_y, tip_w, 22.0, 8.0, rgba(20, 44, 84, 240));
+            stroke_rr(&mut pix, tip_x + 0.5, tip_y + 0.5, tip_w - 1.0, 21.0, 8.0, rgba(GOOGLE_BLUE[0], GOOGLE_BLUE[1], GOOGLE_BLUE[2], 220));
+            draw_text(&mut pix.as_mut(), &self.fonts.ui_bold, msg, 11.2, tip_x, tip_y + 11.0, tip_w, TextAlign::Center, ON_SURFACE, 1.0);
+        } else if let Some((tx, top_y, text)) = tooltip {
+            let tip_w = (text.chars().count() as f32 * 6.3 + 22.0).clamp(100.0, 320.0);
+            let tip_x = (tx - tip_w * 0.5).clamp(4.0, w - tip_w - 4.0);
             let tip_y = (top_y - 20.0).max(2.0);
             fill_rr(
                 &mut pix,
@@ -696,8 +841,8 @@ impl DockState {
             draw_text(
                 &mut pix.as_mut(),
                 &self.fonts.ui_regular,
-                &short,
-                11.0,
+                &text,
+                10.5,
                 tip_x + 4.0,
                 tip_y + 10.0,
                 tip_w - 8.0,
@@ -710,21 +855,67 @@ impl DockState {
         present_pixmap(self.hwnd, &pix);
     }
 
-    fn handle_click(&self, x: f32, y: f32) {
-        if let Some((_, _, _, _, target)) = self
+    fn handle_left_click(&mut self, x: f32, y: f32) {
+        let hit = self
             .hit_boxes
             .iter()
             .find(|(l, t, r, b, _)| x >= *l && x <= *r && y >= *t && y <= *b)
-        {
-            match *target {
-                DockTarget::Start => press_win_key(false),
-                DockTarget::Search => press_win_key(true),
-                DockTarget::Window(hwnd_raw) => taskbar::toggle_focus_window(hwnd_raw),
-                DockTarget::TaskMgr => {
-                    let _ = Command::new("taskmgr.exe").spawn();
+            .map(|(_, _, _, _, t)| t.clone());
+        let Some(target) = hit else { return };
+        match target {
+            DockTarget::Start => press_win_key(false),
+            DockTarget::Search => press_win_key(true),
+            DockTarget::TaskMgr => {
+                let _ = Command::new("taskmgr.exe").spawn();
+            }
+            DockTarget::ClockPanel => crate::dock_panel::toggle_quick_panel(),
+            DockTarget::Entry(i) => {
+                if let Some(entry) = self.entries.get(i) {
+                    if let Some(hwnd_raw) = entry.hwnd {
+                        taskbar::toggle_focus_window(hwnd_raw);
+                    } else if !entry.exe.is_empty() {
+                        let _ = Command::new(&entry.exe).spawn();
+                    }
                 }
             }
         }
+    }
+
+    fn handle_right_click(&mut self, x: f32, y: f32) {
+        let hit = self
+            .hit_boxes
+            .iter()
+            .find(|(l, t, r, b, _)| x >= *l && x <= *r && y >= *t && y <= *b)
+            .map(|(_, _, _, _, t)| t.clone());
+        let Some(DockTarget::Entry(i)) = hit else {
+            return;
+        };
+        let Some(entry) = self.entries.get(i).cloned() else {
+            return;
+        };
+        if entry.exe.is_empty() {
+            return;
+        }
+        let low = entry.exe.to_lowercase();
+        let msg = if let Some(pos) = self.pinned_exes.iter().position(|p| p.to_lowercase() == low) {
+            self.pinned_exes.remove(pos);
+            format!("Đã bỏ ghim {}", exe_display_name(&entry.exe))
+        } else {
+            self.pinned_exes.push(entry.exe.clone());
+            format!("Đã ghim {}", exe_display_name(&entry.exe))
+        };
+        let mut cfg = AppConfig::load();
+        cfg.dock_pinned_exes = self.pinned_exes.clone();
+        let _ = cfg.save();
+
+        self.entries = merge_entries(
+            &self.pinned_exes,
+            taskbar::list_taskbar_windows(12),
+            &mut self.exe_icon_cache,
+        );
+        self.scales.resize(self.entries.len(), 1.0);
+        self.toast_msg = Some((msg, Instant::now()));
+        self.render();
     }
 }
 
@@ -819,9 +1010,8 @@ unsafe extern "system" fn dock_wnd_proc(
                                 DockTarget::Start => new_sp = Some(0),
                                 DockTarget::Search => new_sp = Some(1),
                                 DockTarget::TaskMgr => new_sp = Some(2),
-                                DockTarget::Window(hw) => {
-                                    new_idx = st.windows.iter().position(|w| w.hwnd == *hw);
-                                }
+                                DockTarget::ClockPanel => new_sp = Some(3),
+                                DockTarget::Entry(i) => new_idx = Some(*i),
                             }
                             break;
                         }
@@ -847,8 +1037,18 @@ unsafe extern "system" fn dock_wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             DOCK.with(|cell| {
-                if let Some(st) = cell.borrow().as_ref() {
-                    st.handle_click(x, y);
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.handle_left_click(x, y);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            DOCK.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    st.handle_right_click(x, y);
                 }
             });
             LRESULT(0)

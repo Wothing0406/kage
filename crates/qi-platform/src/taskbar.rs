@@ -392,6 +392,30 @@ fn hicon_to_rgba(hicon: HICON, target: u32) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
+/// Extracts a crisp premultiplied RGBA icon for any executable path (used for pinned closed apps).
+pub fn icon_for_exe(exe: &str, target: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if exe.is_empty() {
+        return None;
+    }
+    unsafe {
+        let wide: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut shfi = SHFILEINFOW::default();
+        let r = SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            Default::default(),
+            Some(&mut shfi),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        );
+        if r != 0 && !shfi.hIcon.0.is_null() {
+            let px = hicon_to_rgba(shfi.hIcon, target);
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(shfi.hIcon);
+            return px;
+        }
+    }
+    None
+}
+
 fn fetch_window_icon(h: HWND, exe: &str) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         // 1) WM_GETICON (BIG -> SMALL2 -> SMALL) at crisp 48x48 for macOS Dock magnification

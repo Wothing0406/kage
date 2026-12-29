@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod dock;
+mod dock_panel;
 mod settings_ui;
 mod tray;
 
@@ -251,6 +252,7 @@ fn main() {
         'main_loop: loop {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
+                    dock_panel::hide_quick_panel();
                     dock::shutdown_dock();
                     break 'main_loop;
                 }
