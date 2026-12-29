@@ -47,9 +47,12 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
 }
 
 fn handle_client(mut stream: TcpStream, cmd_tx: &Sender<IslandCommand>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let mut buf = Vec::with_capacity(2048);
-    let mut tmp = [0u8; 2048];
+    // CRITICAL FIX (Windows): Accepted TcpStream inherits non-blocking mode from TcpListener!
+    // Force blocking mode so multi-packet `/video_frame` PNG JSON payloads never truncate at WouldBlock.
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+    let mut buf = Vec::with_capacity(16_384);
+    let mut tmp = [0u8; 8192];
     let mut header_end = None;
     let mut content_len = 0usize;
 
@@ -72,11 +75,12 @@ fn handle_client(mut stream: TcpStream, cmd_tx: &Sender<IslandCommand>) {
                     }
                 }
                 if let Some(he) = header_end {
-                    if buf.len() >= he + content_len || buf.len() > 65_536 {
+                    if buf.len() >= he + content_len || buf.len() > 262_144 {
                         break;
                     }
                 }
             }
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
