@@ -106,7 +106,7 @@ pub fn explorer_taskbars() -> Vec<HWND> {
     out
 }
 
-fn apply_composition_accent(hwnd: HWND, accent_state: u32, gradient_color: u32) {
+fn apply_composition_accent(hwnd: HWND, accent_state: u32, accent_flags: u32, gradient_color: u32) {
     unsafe {
         let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
             return;
@@ -118,7 +118,7 @@ fn apply_composition_accent(hwnd: HWND, accent_state: u32, gradient_color: u32) 
         let func: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
         let mut policy = AccentPolicy {
             accent_state,
-            accent_flags: 2, // draw borderless tint
+            accent_flags,
             gradient_color,
             animation_id: 0,
         };
@@ -128,6 +128,37 @@ fn apply_composition_accent(hwnd: HWND, accent_state: u32, gradient_color: u32) 
             size_of_data: std::mem::size_of::<AccentPolicy>(),
         };
         let _ = func(hwnd, &mut data);
+    }
+}
+
+fn apply_accent_recursive(root: HWND, accent_state: u32, accent_flags: u32, gradient_color: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::EnumChildWindows;
+    apply_composition_accent(root, accent_state, accent_flags, gradient_color);
+
+    struct AccentCtx {
+        state: u32,
+        flags: u32,
+        color: u32,
+    }
+    unsafe extern "system" fn child_cb(h: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &*(lparam.0 as *const AccentCtx);
+        let cls = win_class(h);
+        if cls.contains("DesktopWindowContentBridge")
+            || cls.contains("ReBarWindow32")
+            || cls.contains("MSTaskSwWClass")
+            || cls.contains("TrayNotifyWnd")
+        {
+            apply_composition_accent(h, ctx.state, ctx.flags, ctx.color);
+        }
+        BOOL(1)
+    }
+    let ctx = AccentCtx {
+        state: accent_state,
+        flags: accent_flags,
+        color: gradient_color,
+    };
+    unsafe {
+        let _ = EnumChildWindows(root, Some(child_cb), LPARAM(&ctx as *const _ as isize));
     }
 }
 
@@ -151,22 +182,21 @@ pub fn apply_taskbar_style(style: TaskbarStyle) {
         TaskbarStyle::Normal => {
             restore_taskbar_if_hidden();
             for h in explorer_taskbars() {
-                apply_composition_accent(h, ACCENT_DISABLED, 0);
+                apply_accent_recursive(h, ACCENT_DISABLED, 0, 0);
             }
         }
         TaskbarStyle::Clear => {
             restore_taskbar_if_hidden();
             for h in explorer_taskbars() {
-                // 100% transparent taskbar replacing TranslucentTB Clear!
-                apply_composition_accent(h, ACCENT_ENABLE_TRANSPARENTGRADIENT, 0x0000_0000);
+                // 100% transparent taskbar replacing TranslucentTB Clear (including Win11 XAML child surfaces)!
+                apply_accent_recursive(h, ACCENT_ENABLE_TRANSPARENTGRADIENT, 2, 0x0000_0000);
             }
         }
         TaskbarStyle::Blur => {
             restore_taskbar_if_hidden();
             for h in explorer_taskbars() {
                 // Dark translucent liquid-glass acrylic tint (AABBGGRR)
-                apply_composition_accent(h, ACCENT_ENABLE_ACRYLICBLURBEHIND, 0x5518_100C);
-                // Fallback blur flag on older Win10 builds
+                apply_accent_recursive(h, ACCENT_ENABLE_ACRYLICBLURBEHIND, 2, 0x6616_0F0B);
                 let _ = ACCENT_ENABLE_BLURBEHIND;
             }
         }
@@ -364,7 +394,7 @@ fn hicon_to_rgba(hicon: HICON, target: u32) -> Option<(u32, u32, Vec<u8>)> {
 
 fn fetch_window_icon(h: HWND, exe: &str) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
-        // 1) WM_GETICON (BIG -> SMALL2 -> SMALL)
+        // 1) WM_GETICON (BIG -> SMALL2 -> SMALL) at crisp 48x48 for macOS Dock magnification
         for kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
             let mut res = 0usize;
             let _ = SendMessageTimeoutW(
@@ -377,7 +407,7 @@ fn fetch_window_icon(h: HWND, exe: &str) -> Option<(u32, u32, Vec<u8>)> {
                 Some(&mut res),
             );
             if res != 0 {
-                if let Some(px) = hicon_to_rgba(HICON(res as *mut c_void), 32) {
+                if let Some(px) = hicon_to_rgba(HICON(res as *mut c_void), 48) {
                     return Some(px);
                 }
             }
@@ -386,7 +416,7 @@ fn fetch_window_icon(h: HWND, exe: &str) -> Option<(u32, u32, Vec<u8>)> {
         for idx in [GCLP_HICON, GCLP_HICONSM] {
             let p = GetClassLongPtrW(h, idx);
             if p != 0 {
-                if let Some(px) = hicon_to_rgba(HICON(p as *mut c_void), 32) {
+                if let Some(px) = hicon_to_rgba(HICON(p as *mut c_void), 48) {
                     return Some(px);
                 }
             }
@@ -403,7 +433,7 @@ fn fetch_window_icon(h: HWND, exe: &str) -> Option<(u32, u32, Vec<u8>)> {
                 SHGFI_ICON | SHGFI_LARGEICON,
             );
             if r != 0 && !shfi.hIcon.0.is_null() {
-                let px = hicon_to_rgba(shfi.hIcon, 32);
+                let px = hicon_to_rgba(shfi.hIcon, 48);
                 let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(shfi.hIcon);
                 return px;
             }

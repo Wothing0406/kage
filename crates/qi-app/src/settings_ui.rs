@@ -806,7 +806,6 @@ impl SettingsState {
                     5 => m.hydration_reminder = !m.hydration_reminder,
                     6 => m.pomodoro_timer = !m.pomodoro_timer,
                     7 => m.clock_display = !m.clock_display,
-                    8 => m.liquid_dock = !m.liquid_dock,
                     _ => {}
                 }
                 cfg_dirty = true;

@@ -1,10 +1,9 @@
-//! Integrated **Kage Liquid-Glass Dock** (inspired by `Z-n1ght/smooth-plus`).
-//! Shows **real open Windows applications with extracted `HICON` bitmaps**, hover lift,
-//! active foreground dot, floating tooltip, and live `HH:MM:SS` clock — inside the same
-//! `Kage.exe` process (zero Electron, zero WebView2, zero TranslucentTB).
-//!
-//! Only displays when `TaskbarStyle::HiddenUseKageDock` is active so users never get
-//! two stacked taskbars.
+//! Integrated **Kage macOS Liquid-Glass Dock** (inspired by macOS Sequoia & `Z-n1ght/smooth-plus`).
+//! - True **60 FPS Gaussian fisheye magnification wave** across real Windows app icons (`48x48 HICON`)
+//! - Unified floating translucent liquid-glass capsule with Start (`⊞`), Search (`🔍`),
+//!   live running windows, active foreground glow pill, floating glass tooltip,
+//!   Task Manager (`TM`), and stacked `HH:MM:SS` / `DD/MM` clock.
+//! - Only displays when `TaskbarStyle::HiddenUseKageDock` is active (never stacks on top of Explorer).
 
 use qi_core::TaskbarStyle;
 use qi_platform::taskbar::{self, TaskWindow};
@@ -27,7 +26,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    keybd_event, TrackMouseEvent, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT, VK_LWIN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetSystemMetrics, LoadCursorW, RegisterClassW, SetWindowPos,
     ShowWindow, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, SM_CXSCREEN,
@@ -36,21 +37,31 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
-const DOCK_W: u32 = 720;
-const DOCK_H: u32 = 88; // extra top headroom for hover lift + floating tooltip
+const DOCK_W: u32 = 880;
+const DOCK_H: u32 = 108; // generous headroom for macOS magnification wave + glass tooltip
 const MA_NOACTIVATE: isize = 3;
+
+#[derive(Clone, Copy)]
+enum DockTarget {
+    Start,
+    Search,
+    Window(isize),
+    TaskMgr,
+}
 
 struct DockState {
     hwnd: HWND,
     fonts: FontPack,
     style: TaskbarStyle,
     hovered: bool,
+    cursor_x: Option<f32>,
     hover_idx: Option<usize>,
-    hover_taskmgr: bool,
+    hover_special: Option<u8>, // 0=Start, 1=Search, 2=TM
     visible: bool,
-    reveal: f32, // 0.0 = bottom hairline rail, 1.0 = full floating liquid-glass dock
+    reveal: f32, // 0.0 = slim glass rail at bottom, 1.0 = full floating liquid-glass dock
     windows: Vec<TaskWindow>,
-    hit_boxes: Vec<(f32, f32, f32, f32, Option<isize>)>, // None = TaskMgr button
+    scales: Vec<f32>, // smoothly interpolated macOS magnification factor per window icon
+    hit_boxes: Vec<(f32, f32, f32, f32, DockTarget)>,
     last_win_scan: Instant,
     last_accent_apply: Instant,
     last_second: u32,
@@ -113,20 +124,24 @@ pub fn init_dock(style: TaskbarStyle) {
         }
 
         DOCK.with(|cell| {
+            let wins = if use_dock {
+                taskbar::list_taskbar_windows(12)
+            } else {
+                Vec::new()
+            };
+            let scales = vec![1.0; wins.len()];
             let mut st = DockState {
                 hwnd,
                 fonts: FontPack::load_windows_fonts(),
                 style,
                 hovered: false,
+                cursor_x: None,
                 hover_idx: None,
-                hover_taskmgr: false,
+                hover_special: None,
                 visible: use_dock,
                 reveal: 0.0,
-                windows: if use_dock {
-                    taskbar::list_taskbar_windows(10)
-                } else {
-                    Vec::new()
-                },
+                windows: wins,
+                scales,
                 hit_boxes: Vec::new(),
                 last_win_scan: Instant::now(),
                 last_accent_apply: Instant::now(),
@@ -155,9 +170,10 @@ pub fn set_taskbar_style(style: TaskbarStyle) {
                 );
             }
             if use_dock {
-                st.windows = taskbar::list_taskbar_windows(10);
+                st.windows = taskbar::list_taskbar_windows(12);
+                st.scales = vec![1.0; st.windows.len()];
                 st.last_win_scan = Instant::now();
-                st.reveal = 1.0; // preview immediately when switching into Kage Dock mode
+                st.reveal = 1.0; // show cleanly right away when switching to Kage Dock
                 st.render();
             }
         }
@@ -172,8 +188,8 @@ pub fn tick_dock(dt: f32, hide_fullscreen: bool) -> bool {
     let mut animating = false;
     DOCK.with(|cell| {
         if let Some(st) = cell.borrow_mut().as_mut() {
-            // Re-assert Clear/Blur/Hidden periodically because Explorer resets accent on Start menu / theme events.
-            if st.last_accent_apply.elapsed() >= Duration::from_millis(1800) {
+            // Re-assert Clear/Blur/Hidden periodically so Explorer never reverts transparency.
+            if st.last_accent_apply.elapsed() >= Duration::from_millis(1600) {
                 taskbar::apply_taskbar_style(st.style);
                 st.last_accent_apply = Instant::now();
             }
@@ -196,24 +212,66 @@ pub fn tick_dock(dt: f32, hide_fullscreen: bool) -> bool {
             }
 
             let target = if st.hovered { 1.0 } else { 0.0 };
-            let speed = if st.hovered { 13.0 } else { 8.5 };
+            let speed = if st.hovered { 14.0 } else { 9.0 };
             let prev = st.reveal;
             st.reveal += (target - st.reveal) * (speed * dt).min(1.0);
             if (st.reveal - target).abs() < 0.004 {
                 st.reveal = target;
             }
-            let moving = (st.reveal - prev).abs() > 0.002;
-            animating = moving || st.reveal > 0.04;
+            let mut dirty = (st.reveal - prev).abs() > 0.002;
 
-            let need_scan = st.reveal > 0.05 && st.last_win_scan.elapsed() >= Duration::from_millis(1200);
+            let need_scan =
+                st.reveal > 0.05 && st.last_win_scan.elapsed() >= Duration::from_millis(1100);
             if need_scan {
-                st.windows = taskbar::list_taskbar_windows(10);
+                st.windows = taskbar::list_taskbar_windows(12);
+                st.scales.resize(st.windows.len(), 1.0);
                 st.last_win_scan = Instant::now();
+                dirty = true;
             }
+
+            // Smooth macOS Gaussian fisheye magnification interpolation (60 FPS when hovered!)
+            let base_slot = 44.0;
+            let count = st.windows.len().max(1);
+            let left_w = 92.0; // Start + Search + divider
+            let right_w = 136.0; // divider + TM + stacked clock/date
+            let panel_w = (left_w + count as f32 * base_slot + right_w + 18.0).min(DOCK_W as f32 - 20.0);
+            let px = (DOCK_W as f32 - panel_w) * 0.5;
+            let icons_start = px + left_w;
+
+            let mut scale_moving = false;
+            for (i, s) in st.scales.iter_mut().enumerate() {
+                let target_s = if st.hovered {
+                    if let Some(cx) = st.cursor_x {
+                        let ic_center = icons_start + i as f32 * base_slot + base_slot * 0.5;
+                        let dist = (cx - ic_center).abs();
+                        // Real smooth macOS bell curve magnification (`1.0 -> 1.56x`)
+                        1.0 + 0.56 * (-(dist * dist) / (58.0 * 58.0)).exp()
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
+                let diff = target_s - *s;
+                if diff.abs() > 0.004 {
+                    *s += diff * (18.0 * dt).min(1.0);
+                    scale_moving = true;
+                } else {
+                    *s = target_s;
+                }
+            }
+            if scale_moving {
+                dirty = true;
+            }
+
             let sec = chrono::Local::now().timestamp() as u32 % 60;
-            let clock_tick = st.reveal > 0.05 && sec != st.last_second;
-            if moving || need_scan || clock_tick {
+            if st.reveal > 0.05 && sec != st.last_second {
                 st.last_second = sec;
+                dirty = true;
+            }
+
+            animating = dirty || scale_moving || (st.hovered && st.reveal > 0.04);
+            if dirty {
                 st.render();
             }
         }
@@ -269,6 +327,17 @@ fn stroke_rr(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color)
     }
 }
 
+fn press_win_key(with_s: bool) {
+    unsafe {
+        keybd_event(VK_LWIN.0 as u8, 0, Default::default(), 0);
+        if with_s {
+            keybd_event(b'S', 0, Default::default(), 0);
+            keybd_event(b'S', 0, KEYEVENTF_KEYUP, 0);
+        }
+        keybd_event(VK_LWIN.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
 impl DockState {
     fn render(&mut self) {
         self.hit_boxes.clear();
@@ -278,7 +347,7 @@ impl DockState {
         let h = DOCK_H as f32;
 
         if self.reveal < 0.04 {
-            // Sleek auto-hidden 4-color Google glass rail flush at bottom edge
+            // Subtle auto-hidden macOS/Google 4-color glass rail flush at bottom edge
             let rw = 160.0;
             let rx = (w - rw) * 0.5;
             let seg = rw / 4.0;
@@ -293,84 +362,166 @@ impl DockState {
                     seg,
                     3.0,
                     1.0,
-                    rgba(c[0], c[1], c[2], 215),
+                    rgba(c[0], c[1], c[2], 220),
                 );
             }
             present_pixmap(self.hwnd, &pix);
             return;
         }
 
-        let slot = 46.0;
+        let base_slot = 44.0;
         let count = self.windows.len().max(1);
-        let right_cluster_w = 134.0;
-        let panel_w = (24.0 + count as f32 * slot + 16.0 + right_cluster_w).min(w - 16.0);
-        let panel_h = 52.0;
+        let left_w = 92.0;
+        let right_w = 136.0;
+        let panel_w = (left_w + count as f32 * base_slot + right_w + 18.0).min(w - 20.0);
+        let panel_h = 54.0;
         let px = (w - panel_w) * 0.5;
-        let py = h - 6.0 - panel_h * self.reveal;
+        let py = h - 7.0 - panel_h * self.reveal;
 
-        // Soft outer glass glow/shadow
+        // Soft layered drop shadow for authentic floating depth
         fill_rr(
             &mut pix,
-            px - 2.0,
-            py + 2.0,
-            panel_w + 4.0,
+            px - 3.0,
+            py + 3.0,
+            panel_w + 6.0,
             panel_h + 2.0,
-            19.0,
-            rgba(0, 0, 0, (70.0 * self.reveal) as u8),
+            21.0,
+            rgba(0, 0, 0, (90.0 * self.reveal) as u8),
         );
-        // Translucent liquid-glass obsidian body
+        // Frosted liquid-glass dark capsule body
         fill_rr(
             &mut pix,
             px,
             py,
             panel_w,
             panel_h,
-            18.0,
-            rgba(12, 16, 28, (206.0 * self.reveal) as u8),
+            20.0,
+            rgba(14, 18, 30, (202.0 * self.reveal) as u8),
         );
-        // Bright liquid-glass specular border rim
+        // Crisp glass outer rim
         stroke_rr(
             &mut pix,
             px + 0.5,
             py + 0.5,
             panel_w - 1.0,
             panel_h - 1.0,
-            18.0,
-            rgba(180, 205, 255, (78.0 * self.reveal) as u8),
+            20.0,
+            rgba(195, 218, 255, (92.0 * self.reveal) as u8),
         );
-        // Subtle inner top specular reflection strip
+        // Top specular liquid-glass highlight sheen
         fill_rr(
             &mut pix,
-            px + 18.0,
+            px + 20.0,
             py + 1.5,
-            panel_w - 36.0,
+            panel_w - 40.0,
             1.5,
             1.0,
-            rgba(255, 255, 255, (48.0 * self.reveal) as u8),
+            rgba(255, 255, 255, (68.0 * self.reveal) as u8),
         );
 
-        // Render REAL open Windows applications with extracted `HICON` RGBA bitmaps!
-        let mut ix = px + 12.0;
-        let mut tooltip: Option<(f32, &str)> = None;
-
-        for (i, win) in self.windows.iter().enumerate() {
-            let is_hov = self.hover_idx == Some(i);
-            let lift = if is_hov { 6.0 } else { 0.0 };
-            let icon_sz = if is_hov { 34.0 } else { 30.0 };
-            let icx = ix + (slot - icon_sz) * 0.5;
-            let icy = py + (panel_h - icon_sz) * 0.5 - 2.0 - lift;
-
-            if is_hov {
+        // --- LEFT: Start (4-square) + Search + Divider ---
+        let sx = px + 14.0;
+        let sy = py + 11.0;
+        let start_hov = self.hover_special == Some(0);
+        fill_rr(
+            &mut pix,
+            sx,
+            sy,
+            32.0,
+            32.0,
+            9.0,
+            rgba(
+                if start_hov { 60 } else { 30 },
+                if start_hov { 80 } else { 38 },
+                if start_hov { 120 } else { 58 },
+                (190.0 * self.reveal) as u8,
+            ),
+        );
+        // Crisp 4-color Google / Windows mini emblem
+        let sq = 6.0;
+        let sp = 2.0;
+        let ex = sx + 9.0;
+        let ey = sy + 9.0;
+        let cols = [GOOGLE_BLUE, GOOGLE_GREEN, GOOGLE_YELLOW, GOOGLE_RED];
+        for r in 0..2 {
+            for c in 0..2 {
+                let col = cols[r * 2 + c];
                 fill_rr(
                     &mut pix,
-                    ix + 3.0,
-                    py + 4.0 - lift * 0.5,
-                    slot - 6.0,
-                    panel_h - 12.0,
-                    12.0,
-                    rgba(255, 255, 255, (28.0 * self.reveal) as u8),
+                    ex + c as f32 * (sq + sp),
+                    ey + r as f32 * (sq + sp),
+                    sq,
+                    sq,
+                    1.5,
+                    rgba(col[0], col[1], col[2], (245.0 * self.reveal) as u8),
                 );
-                tooltip = Some((ix + slot * 0.5, win.title.as_str()));
+            }
+        }
+        self.hit_boxes
+            .push((sx, py, sx + 32.0, py + panel_h, DockTarget::Start));
+
+        let qx = sx + 38.0;
+        let srch_hov = self.hover_special == Some(1);
+        fill_rr(
+            &mut pix,
+            qx,
+            sy,
+            32.0,
+            32.0,
+            9.0,
+            rgba(
+                if srch_hov { 60 } else { 28 },
+                if srch_hov { 80 } else { 36 },
+                if srch_hov { 120 } else { 54 },
+                (170.0 * self.reveal) as u8,
+            ),
+        );
+        stroke_rr(
+            &mut pix,
+            qx + 9.0,
+            sy + 9.0,
+            10.0,
+            10.0,
+            5.0,
+            rgba(ON_SURFACE[0], ON_SURFACE[1], ON_SURFACE[2], (235.0 * self.reveal) as u8),
+        );
+        fill_rr(
+            &mut pix,
+            qx + 18.0,
+            sy + 18.0,
+            6.0,
+            2.0,
+            1.0,
+            rgba(ON_SURFACE[0], ON_SURFACE[1], ON_SURFACE[2], (235.0 * self.reveal) as u8),
+        );
+        self.hit_boxes
+            .push((qx, py, qx + 32.0, py + panel_h, DockTarget::Search));
+
+        // Left divider
+        let ldiv = px + left_w - 8.0;
+        fill_rr(
+            &mut pix,
+            ldiv,
+            py + 12.0,
+            1.0,
+            panel_h - 24.0,
+            0.0,
+            rgba(140, 165, 210, (105.0 * self.reveal) as u8),
+        );
+
+        // --- CENTER: Real open Windows apps with macOS Gaussian fisheye magnification! ---
+        let mut ix = px + left_w;
+        let mut tooltip: Option<(f32, f32, &str)> = None;
+
+        for (i, win) in self.windows.iter().enumerate() {
+            let scale_f = *self.scales.get(i).unwrap_or(&1.0);
+            let icon_sz = (30.0 * scale_f).min(48.0);
+            let lift = (scale_f - 1.0) * 26.0;
+            let icx = ix + (base_slot - icon_sz) * 0.5;
+            let icy = py + (panel_h - icon_sz) * 0.5 - 2.0 - lift;
+
+            if self.hover_idx == Some(i) {
+                tooltip = Some((ix + base_slot * 0.5, icy - 6.0, win.title.as_str()));
             }
 
             if let Some((iw, ih, ref px_bytes)) = win.icon_rgba {
@@ -384,20 +535,19 @@ impl DockState {
                         quality: FilterQuality::Bilinear,
                         ..Default::default()
                     };
-                    let scale = icon_sz / iw as f32;
+                    let sc = icon_sz / iw as f32;
                     pix.draw_pixmap(
                         0,
                         0,
                         icon_pix.as_ref(),
                         &paint,
-                        Transform::from_scale(scale, scale).post_translate(icx, icy),
+                        Transform::from_scale(sc, sc).post_translate(icx, icy),
                         None,
                     );
                 }
             } else {
-                // Fallback crisp initial badge if app provides no HICON
                 let ch = win.title.chars().next().unwrap_or('?').to_string();
-                fill_rr(&mut pix, icx, icy, icon_sz, icon_sz, 8.0, rgba(40, 50, 74, 220));
+                fill_rr(&mut pix, icx, icy, icon_sz, icon_sz, 9.0, rgba(42, 52, 78, 225));
                 draw_text(
                     &mut pix.as_mut(),
                     &self.fonts.ui_bold,
@@ -417,27 +567,32 @@ impl DockState {
             let dot_col = if win.active {
                 GOOGLE_BLUE
             } else if win.minimized {
-                [120, 132, 156]
+                [120, 134, 158]
             } else {
-                [190, 205, 232]
+                [210, 224, 248]
             };
             fill_rr(
                 &mut pix,
-                ix + (slot - dot_w) * 0.5,
+                ix + (base_slot - dot_w) * 0.5,
                 py + panel_h - 6.0,
                 dot_w,
                 3.0,
                 1.5,
-                rgba(dot_col[0], dot_col[1], dot_col[2], (235.0 * self.reveal) as u8),
+                rgba(dot_col[0], dot_col[1], dot_col[2], (240.0 * self.reveal) as u8),
             );
 
-            self.hit_boxes
-                .push((ix, py - 8.0, ix + slot, py + panel_h, Some(win.hwnd)));
-            ix += slot;
+            self.hit_boxes.push((
+                ix,
+                py - 18.0,
+                ix + base_slot,
+                py + panel_h,
+                DockTarget::Window(win.hwnd),
+            ));
+            ix += base_slot;
         }
 
-        // Subtle divider before right-side cluster (Task Manager + Live Clock with seconds)
-        let div_x = px + panel_w - right_cluster_w - 8.0;
+        // --- RIGHT: Divider + TM + Stacked Clock & Date (Smooth Plus style!) ---
+        let div_x = px + panel_w - right_w - 6.0;
         fill_rr(
             &mut pix,
             div_x,
@@ -445,25 +600,24 @@ impl DockState {
             1.0,
             panel_h - 24.0,
             0.0,
-            rgba(120, 140, 180, (105.0 * self.reveal) as u8),
+            rgba(140, 165, 210, (105.0 * self.reveal) as u8),
         );
 
         let tm_x = div_x + 10.0;
         let tm_y = py + 12.0;
-        let tm_w = 34.0;
-        let tm_h = 28.0;
+        let tm_hov = self.hover_special == Some(2);
         fill_rr(
             &mut pix,
             tm_x,
             tm_y,
-            tm_w,
-            tm_h,
+            34.0,
+            30.0,
             8.0,
             rgba(
-                if self.hover_taskmgr { 50 } else { 26 },
-                if self.hover_taskmgr { 62 } else { 32 },
-                if self.hover_taskmgr { 88 } else { 48 },
-                (215.0 * self.reveal) as u8,
+                if tm_hov { 58 } else { 28 },
+                if tm_hov { 74 } else { 36 },
+                if tm_hov { 108 } else { 54 },
+                (205.0 * self.reveal) as u8,
             ),
         );
         draw_text(
@@ -472,39 +626,55 @@ impl DockState {
             "TM",
             11.0,
             tm_x,
-            tm_y + tm_h * 0.5,
-            tm_w,
+            tm_y + 15.0,
+            34.0,
             TextAlign::Center,
-            if self.hover_taskmgr { ON_SURFACE } else { ON_SURFACE_VAR },
+            if tm_hov { ON_SURFACE } else { ON_SURFACE_VAR },
             self.reveal,
         );
         self.hit_boxes
-            .push((tm_x, py, tm_x + tm_w, py + panel_h, None));
+            .push((tm_x, py, tm_x + 34.0, py + panel_h, DockTarget::TaskMgr));
 
-        let clock = chrono::Local::now().format("%H:%M:%S").to_string();
+        let now = chrono::Local::now();
+        let clock = now.format("%H:%M:%S").to_string();
+        let date = now.format("%d/%m/%Y").to_string();
+        let cx = tm_x + 40.0;
+        let cw = px + panel_w - cx - 12.0;
         draw_text(
             &mut pix.as_mut(),
             &self.fonts.mono,
             &clock,
-            18.0,
-            tm_x + tm_w + 6.0,
-            py + panel_h * 0.5,
-            px + panel_w - (tm_x + tm_w + 14.0),
+            16.0,
+            cx,
+            py + 19.0,
+            cw,
             TextAlign::Center,
             PRIMARY_M3,
             self.reveal,
         );
+        draw_text(
+            &mut pix.as_mut(),
+            &self.fonts.mono,
+            &date,
+            10.5,
+            cx,
+            py + 37.0,
+            cw,
+            TextAlign::Center,
+            ON_SURFACE_VAR,
+            self.reveal,
+        );
 
-        // Floating glass tooltip pill above the hovered app icon!
-        if let Some((cx, title)) = tooltip {
-            let short = if title.chars().count() > 26 {
-                format!("{}...", title.chars().take(24).collect::<String>())
+        // Floating glass tooltip pill tracking cleanly above the magnified icon
+        if let Some((cx, top_y, title)) = tooltip {
+            let short = if title.chars().count() > 28 {
+                format!("{}...", title.chars().take(26).collect::<String>())
             } else {
                 title.to_string()
             };
-            let tip_w = (short.chars().count() as f32 * 6.8 + 20.0).clamp(72.0, 220.0);
+            let tip_w = (short.chars().count() as f32 * 6.8 + 20.0).clamp(76.0, 236.0);
             let tip_x = (cx - tip_w * 0.5).clamp(4.0, w - tip_w - 4.0);
-            let tip_y = py - 24.0;
+            let tip_y = (top_y - 20.0).max(2.0);
             fill_rr(
                 &mut pix,
                 tip_x,
@@ -512,7 +682,7 @@ impl DockState {
                 tip_w,
                 20.0,
                 7.0,
-                rgba(14, 18, 30, (238.0 * self.reveal) as u8),
+                rgba(14, 18, 30, (240.0 * self.reveal) as u8),
             );
             stroke_rr(
                 &mut pix,
@@ -521,7 +691,7 @@ impl DockState {
                 tip_w - 1.0,
                 19.0,
                 7.0,
-                rgba(140, 175, 255, (100.0 * self.reveal) as u8),
+                rgba(155, 188, 255, (115.0 * self.reveal) as u8),
             );
             draw_text(
                 &mut pix.as_mut(),
@@ -546,9 +716,11 @@ impl DockState {
             .iter()
             .find(|(l, t, r, b, _)| x >= *l && x <= *r && y >= *t && y <= *b)
         {
-            match target {
-                Some(hwnd_raw) => taskbar::toggle_focus_window(*hwnd_raw),
-                None => {
+            match *target {
+                DockTarget::Start => press_win_key(false),
+                DockTarget::Search => press_win_key(true),
+                DockTarget::Window(hwnd_raw) => taskbar::toggle_focus_window(hwnd_raw),
+                DockTarget::TaskMgr => {
                     let _ = Command::new("taskmgr.exe").spawn();
                 }
             }
@@ -638,23 +810,24 @@ unsafe extern "system" fn dock_wnd_proc(
                         };
                         let _ = TrackMouseEvent(&mut tme);
                     }
+                    st.cursor_x = Some(x);
                     let mut new_idx = None;
-                    let mut new_tm = false;
-                    for (idx, (l, t, r, b, target)) in st.hit_boxes.iter().enumerate() {
+                    let mut new_sp = None;
+                    for (l, t, r, b, target) in st.hit_boxes.iter() {
                         if x >= *l && x <= *r && y >= *t && y <= *b {
-                            if target.is_some() {
-                                new_idx = Some(idx);
-                            } else {
-                                new_tm = true;
+                            match target {
+                                DockTarget::Start => new_sp = Some(0),
+                                DockTarget::Search => new_sp = Some(1),
+                                DockTarget::TaskMgr => new_sp = Some(2),
+                                DockTarget::Window(hw) => {
+                                    new_idx = st.windows.iter().position(|w| w.hwnd == *hw);
+                                }
                             }
                             break;
                         }
                     }
-                    if new_idx != st.hover_idx || new_tm != st.hover_taskmgr {
-                        st.hover_idx = new_idx;
-                        st.hover_taskmgr = new_tm;
-                        st.render();
-                    }
+                    st.hover_idx = new_idx;
+                    st.hover_special = new_sp;
                 }
             });
             LRESULT(0)
@@ -663,8 +836,9 @@ unsafe extern "system" fn dock_wnd_proc(
             DOCK.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
                     st.hovered = false;
+                    st.cursor_x = None;
                     st.hover_idx = None;
-                    st.hover_taskmgr = false;
+                    st.hover_special = None;
                 }
             });
             LRESULT(0)
