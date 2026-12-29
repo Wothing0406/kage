@@ -313,7 +313,7 @@ pub fn spawn_media_monitor(
                     }
                 }
 
-                thread::sleep(Duration::from_millis(400));
+                thread::sleep(Duration::from_millis(800));
             }
 
             CoUninitialize();

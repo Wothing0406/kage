@@ -363,7 +363,7 @@ fn main() {
                 }
             } else {
                 // Deep idle (~0% CPU) while dormant hairline or hidden.
-                std::thread::sleep(Duration::from_millis(80));
+                std::thread::sleep(Duration::from_millis(120));
             }
         }
 

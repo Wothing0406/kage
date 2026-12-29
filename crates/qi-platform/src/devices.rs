@@ -190,8 +190,8 @@ pub fn spawn_device_scanner(cmd_tx: Sender<IslandCommand>, stop: Arc<AtomicBool>
                     last = devs.clone();
                     let _ = cmd_tx.send(IslandCommand::UpdateDevices(devs));
                 }
-                // Wait up to 10s OR wake immediately on WM_DEVICECHANGE (with 350ms settle debounce).
-                if rx.recv_timeout(Duration::from_secs(10)).is_ok() {
+                // Wait up to 30s OR wake immediately on WM_DEVICECHANGE (with 350ms settle debounce).
+                if rx.recv_timeout(Duration::from_secs(30)).is_ok() {
                     thread::sleep(Duration::from_millis(350));
                     while rx.try_recv().is_ok() {}
                 }
