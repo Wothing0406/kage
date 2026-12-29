@@ -162,7 +162,7 @@ fn render_all_key_states() {
             battery_percent: None,
         },
     ]));
-    c2.handle(IslandCommand::SetKageDropAddr("192.168.1.15:47822".into()));
+    c2.handle(IslandCommand::SetKageDropAddr("192.0.2.10:47822".into()));
     c2.handle(IslandCommand::SelectPage(DeckPage::Devices));
     settle(&mut c2, &mut r, 0.8);
     shot(&mut c2, &mut r, &cfg, "h_devices");

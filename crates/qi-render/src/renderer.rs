@@ -976,7 +976,7 @@ impl IslandRenderer {
             if !drew_video {
                 self.text_ui(true, false, "Đợi frame", 10.5, ax + 4.0, ay + 24.0, asz_w - 8.0, TextAlign::Center, PRIMARY_M3, op);
                 self.text_ui(true, false, "video...", 10.5, ax + 4.0, ay + 40.0, asz_w - 8.0, TextAlign::Center, PRIMARY_M3, op);
-                self.text_ui(false, false, "nạp extension", 9.0, ax + 4.0, ay + 56.0, asz_w - 8.0, TextAlign::Center, ON_SURFACE_VAR, op);
+                self.text_ui(false, false, "Chờ video...", 9.0, ax + 4.0, ay + 56.0, asz_w - 8.0, TextAlign::Center, ON_SURFACE_VAR, op);
             }
         } else if cfg.modules.chibi_mascot {
             self.draw_pixel_cat(CatAction::Music, ax + asz_w * 0.5, ay + asz - 6.0, 1.05, true, op, false);
@@ -1537,7 +1537,7 @@ impl IslandRenderer {
         self.fill_px(rect.left + 14.0, rect.bottom - 28.0, bar_w, 22.0, rgba(16, 22, 34, (238.0 * op) as u8));
         self.fill_px(rect.left + 14.0, rect.bottom - 28.0, 3.0, 22.0, rgba(GOOGLE_GREEN[0], GOOGLE_GREEN[1], GOOGLE_GREEN[2], (245.0 * op) as u8));
         self.text_ui(true, true, &kd_txt, 10.5, rect.left + 24.0, rect.bottom - 17.0, 230.0, TextAlign::Left, GOOGLE_GREEN, op);
-        self.text_ui(false, false, "Quét QR bằng iPhone", 10.0, rect.left + bar_w - 130.0, rect.bottom - 17.0, 124.0, TextAlign::Right, ON_SURFACE_VAR, op);
+        self.text_ui(false, false, "KageDrop LAN", 10.0, rect.left + bar_w - 130.0, rect.bottom - 17.0, 124.0, TextAlign::Right, ON_SURFACE_VAR, op);
     }
 
     /// Animated pixel-art icons for each real device category.

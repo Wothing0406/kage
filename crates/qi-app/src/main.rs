@@ -389,6 +389,11 @@ unsafe extern "system" fn island_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        0x0219 => {
+            // WM_DEVICECHANGE: USB / 2.4GHz / Bluetooth arrival or removal -> immediate rescan!
+            qi_platform::devices::trigger_device_rescan();
+            LRESULT(1)
+        }
         WM_HOTKEY => {
             let id = wparam.0 as i32;
             if id == HOTKEY_TOGGLE_HIDE_ID || id == HOTKEY_ALT_HIDE_ID {

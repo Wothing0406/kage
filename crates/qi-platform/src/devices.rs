@@ -1,14 +1,24 @@
 //! Dynamic real-device peripheral scanner (NO hardcoded device names!).
-//! Discovers live Bluetooth, 2.4GHz Wireless, AudioEndpoint, and HID devices on Windows.
+//! Discovers live Bluetooth, 2.4GHz Wireless, AudioEndpoint, and Gamepad devices on Windows
+//! with accurate live connection state and battery percentage lookup across Bluetooth & MEDIA nodes.
 use crossbeam_channel::Sender;
 use qi_core::{ConnectedDevice, DeviceCategory, IslandCommand};
 use std::collections::HashSet;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
+
+static RESCAN_TX: OnceLock<Sender<()>> = OnceLock::new();
+
+/// Signals the device scanner to rescan immediately (called on Win32 `WM_DEVICECHANGE`).
+pub fn trigger_device_rescan() {
+    if let Some(tx) = RESCAN_TX.get() {
+        let _ = tx.try_send(());
+    }
+}
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -18,13 +28,18 @@ fn clean_device_name(raw: &str) -> String {
         .replace(" Hands-Free HF Audio", "")
         .replace(" Hands-Free HF", "")
         .replace(" Hands-Free AG", "")
-        .replace("Hands-Free", "")
+        .replace(" Hands-Free", "")
+        .replace(" A2DP SNK", "")
         .trim()
         .to_string();
     // Strip emoji/symbol codepoints that pixel fonts render as tofu boxes `□`
     s = s
         .chars()
-        .filter(|c| (*c as u32) < 0x2600 || (*c as u32) >= 0x10000 && false || c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '(' | ')' | '.'))
+        .filter(|c| {
+            ((*c as u32) < 0x2600)
+                || c.is_alphanumeric()
+                || matches!(c, ' ' | '-' | '_' | '(' | ')' | '.')
+        })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -41,17 +56,21 @@ fn clean_device_name(raw: &str) -> String {
 }
 
 fn scan_pnp_devices() -> Vec<ConnectedDevice> {
-    // Query real live connection state AND real Windows battery percentage property!
+    // Query only relevant device classes and filter noisy nodes BEFORE calling Get-PnpDeviceProperty.
     // DEVPKEY_Bluetooth_DeviceIsConnected = {83DA6326-97A6-4088-9453-A1923F573B29} 15
     // DEVPKEY_Device_BatteryPercentage    = {104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2
     let ps = r#"
+$noise = 'Microsoft|Enumer|RFCOMM|Phonebook|Avrcp|Service|Adapter|Generic|DeskIn|NVIDIA Broadcast|Nahimic|Realtek|Microphone Array|Virtual|HDMI|Streaming'
+$all = Get-PnpDevice -Class Bluetooth,MEDIA,AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue |
+    Where-Object { $_.FriendlyName -and $_.FriendlyName -notmatch $noise }
+
 $batMap = @{}
 $batPri = @{}
-Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Class -in 'Bluetooth','System' } | ForEach-Object {
+$all | Where-Object { $_.Class -in 'Bluetooth','MEDIA' } | ForEach-Object {
     $b = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2' -ErrorAction SilentlyContinue).Data
-    if ($null -ne $b -and $_.FriendlyName) {
-        $k = ($_.FriendlyName -replace ' (Hands-Free HF|Hands-Free AG|Avrcp Transport).*$','').Trim()
-        # Prefer live Hands-Free HF/AG readings (priority 2) over stale cached Bluetooth node (priority 1)
+    if ($null -ne $b) {
+        $k = ($_.FriendlyName -replace ' (Hands-Free HF Audio|Hands-Free HF|Hands-Free AG|Hands-Free|A2DP SNK|Avrcp Transport).*$','').Trim()
+        # Prefer live Hands-Free HF/AG readings (priority 2) over cached Bluetooth parent node (priority 1)
         $pri = if ($_.FriendlyName -match 'Hands-Free') { 2 } else { 1 }
         if (-not $batPri.ContainsKey($k) -or $pri -ge $batPri[$k]) {
             $batPri[$k] = $pri
@@ -59,21 +78,21 @@ Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Cla
         }
     }
 }
+
 $out = @()
-Get-PnpDevice -Class Bluetooth -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
-    $_.FriendlyName -and $_.FriendlyName -notmatch 'Microsoft|Enumer|RFCOMM|Phonebook|Avrcp|Service|Adapter|Generic'
-} | ForEach-Object {
+$all | Where-Object { $_.Class -eq 'Bluetooth' } | ForEach-Object {
     $c = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15' -ErrorAction SilentlyContinue).Data
     if ($c -eq $true) {
-        $k = $_.FriendlyName.Trim()
+        $k = ($_.FriendlyName -replace ' (Hands-Free HF Audio|Hands-Free HF|Hands-Free AG|Hands-Free|A2DP SNK|Avrcp Transport).*$','').Trim()
         $bat = if ($batMap.ContainsKey($k)) { $batMap[$k] } else { '' }
         $out += "BT|$($_.FriendlyName)|$bat"
     }
 }
-Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
-    $_.Status -eq 'OK' -and $_.FriendlyName -notmatch 'Broadcast|Realtek|Microphone Array|Virtual|HDMI'
-} | ForEach-Object {
-    $out += "AUD|$($_.FriendlyName)|"
+$all | Where-Object { $_.Class -eq 'AudioEndpoint' -and $_.Status -eq 'OK' } | ForEach-Object {
+    $name = $_.FriendlyName
+    $inner = if ($name -match '\(([^)]+)\)') { $Matches[1].Trim() } else { $name.Trim() }
+    $bat = if ($batMap.ContainsKey($inner)) { $batMap[$inner] } else { '' }
+    $out += "AUD|$name|$bat"
 }
 $out | Sort-Object -Unique
 "#;
@@ -125,9 +144,19 @@ $out | Sort-Object -Unique
                 },
                 "2.4G",
             )
-        } else if lower.contains("vader") || lower.contains("xbox") || lower.contains("controller") || lower.contains("gamepad") {
+        } else if lower.contains("vader")
+            || lower.contains("xbox")
+            || lower.contains("controller")
+            || lower.contains("gamepad")
+        {
             (DeviceCategory::Gamepad, "XInput")
-        } else if kind == "AUD" || lower.contains("headphone") || lower.contains("headset") || lower.contains("earbud") || lower.contains("baseus") || lower.contains("airpod") {
+        } else if kind == "AUD"
+            || lower.contains("headphone")
+            || lower.contains("headset")
+            || lower.contains("earbud")
+            || lower.contains("baseus")
+            || lower.contains("airpod")
+        {
             (DeviceCategory::Headset, if kind == "BT" { "BT" } else { "Audio" })
         } else {
             (DeviceCategory::Bluetooth, "BT")
@@ -148,6 +177,9 @@ $out | Sort-Object -Unique
 }
 
 pub fn spawn_device_scanner(cmd_tx: Sender<IslandCommand>, stop: Arc<AtomicBool>) {
+    let (tx, rx) = crossbeam_channel::bounded::<()>(4);
+    let _ = RESCAN_TX.set(tx);
+
     thread::Builder::new()
         .name("qi-devices".into())
         .spawn(move || {
@@ -158,11 +190,10 @@ pub fn spawn_device_scanner(cmd_tx: Sender<IslandCommand>, stop: Arc<AtomicBool>
                     last = devs.clone();
                     let _ = cmd_tx.send(IslandCommand::UpdateDevices(devs));
                 }
-                for _ in 0..5 {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    thread::sleep(Duration::from_secs(1));
+                // Wait up to 10s OR wake immediately on WM_DEVICECHANGE (with 350ms settle debounce).
+                if rx.recv_timeout(Duration::from_secs(10)).is_ok() {
+                    thread::sleep(Duration::from_millis(350));
+                    while rx.try_recv().is_ok() {}
                 }
             }
         })
