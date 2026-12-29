@@ -65,7 +65,7 @@ Measured directly on the current release build (`Windows 11 x64`, `target/releas
   8. **Giờ & TT** — Pixel clock, free Open-Meteo weather, Pomodoro timer, live `CPU · RAM · Pin` strip, and an **inline Pixel Widget Cam** (`128 × 68 px` live mirrored WinRT `MediaCapture` webcam — shows animated chibi & walking cat when OFF, shuts camera LED off immediately when closed).
 - **Phone Link alternative status (honest):**
   - **Works today:** **KageDrop** (`:47822`) handles LAN file/photo/text drops and **`POST /notify` + `POST /call`** webhooks (iOS Shortcuts / Android MacroDroid), popping iPhone-style inline **`Từ chối` / `Nghe`** buttons on incoming call toasts.
-  - **In progress (do NOT uninstall Phone Link yet if you rely on voice calls):** Direct unpackaged BLE ANCS (`7905F431-B5CE-4E99-A40F-4B1E122D00D0`) client is implemented (with `EventFlagPreExisting` filtering & `Answer`/`Decline` Control Point commands), but Windows 10/11 currently returns `null` from `GattDeviceService::FromIdAsync` without an MSIX Sparse Package (`bluetooth` capability). Two-way PC mic/speaker voice audio (Bluetooth HFP) also remains restricted by Windows.
+  - **BLE ANCS setup required (keep Phone Link if you need 2-way voice audio):** Direct BLE ANCS (`7905F431-B5CE-4E99-A40F-4B1E122D00D0`) client is implemented (with `EventFlagPreExisting` filtering, `FromBluetoothAddressAsync` fallback, and `Answer`/`Decline` Control Point commands). Register the included **Windows Sparse Package** below so Windows grants `<DeviceCapability Name="bluetooth" />` instead of returning `AccessDenied`. Two-way PC mic/speaker voice audio (Bluetooth HFP) remains restricted by Windows.
 - **Settings window (`680 × 680`, 4 tabs):** `Chung` (autostart, fullscreen hide, position/scale, hydration interval & **daily cup goal**, Pomodoro, toast duration, background opacity, spring preset), `Mô-đun` (toggles, native Win toast suppression, `config.json`), `Thiết bị` (live BLE ANCS status, KageDrop URL, Windows Bluetooth shortcut, instant rescan), and `Giao diện` (scene, 24h clock, crisp pixel toggle, 5 themes, custom GIF folder, test triggers).
 - **Custom embedded sound effects** (`PlaySoundW`, zero external audio dependencies) & custom Vietnamese-safe pixel fonts.
 
@@ -120,6 +120,36 @@ Key options:
 | `server_ssh_target` | `""` | Optional SSH target for **Server** tab (e.g. `user@100.x.y.z`). Uses your existing SSH keys — **never store passwords in config**. |
 
 > **Custom sprites:** Drop your own GIF frames into `%AppData%\KageIsland\chibi\`.
+
+### Optional: Native iPhone BLE ANCS (Windows Sparse Package)
+Kage includes a native Rust Bluetooth LE ANCS client (`crates/qi-platform/src/ble_ancs.rs`) and a Sparse Package manifest (`packaging/sparse/AppxManifest.xml`) with `<DeviceCapability Name="bluetooth" />`. Windows 10/11 blocks unpackaged `.exe` apps from reading ANCS characteristics (`GattCommunicationStatus::AccessDenied`) until the Sparse Package identity is registered.
+
+**Requirements:** Windows 10/11 SDK (`makeappx.exe`, `signtool.exe`), **Developer Mode** enabled (*Settings → System → For developers*), and `Kage.exe` placed in `%LocalAppData%\Kage\`.
+
+Run once in **PowerShell (Run as Administrator)**:
+
+```powershell
+# 1. Build & sign Kage.msix with a local dev cert (first run creates CN=Wothing0406.Kage)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_sparse_package.ps1
+
+# 2. Trust the local dev cert in LocalMachine\TrustedPeople (required for Add-AppxPackage)
+$cert = Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -eq 'CN=Wothing0406.Kage' | Select-Object -First 1
+$store = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPeople','LocalMachine')
+$store.Open('ReadWrite'); $store.Add($cert); $store.Close()
+
+# 3. Register the Sparse Package pointing at %LocalAppData%\Kage
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register_sparse_package.ps1
+
+# 4. Restart Kage and verify SUBSCRIBED OK
+Get-Process Kage -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Process explorer.exe -ArgumentList "$env:LOCALAPPDATA\Kage\Kage.exe"
+Start-Sleep -Seconds 5
+Get-Content "$env:APPDATA\KageIsland\ancs.log"
+```
+
+On your iPhone: **Settings → Bluetooth → `(i)` next to your PC → enable `Share System Notifications`**.
+
+*(Tip: Without the Sparse Package, you can still receive phone notifications & incoming call alerts over Wi-Fi via `POST http://<PC-LAN-IP>:47822/notify` or `/call` from iOS Shortcuts / Android MacroDroid.)*
 
 ### Optional: Chrome / Edge Extension (`kage-web-bridge`)
 Needed only if you want **in-pill YouTube / YouTube Music video frames** (`Song | Video` toggle) and **exact URLs from Web Push notifications**:
